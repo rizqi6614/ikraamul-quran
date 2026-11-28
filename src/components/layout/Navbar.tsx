@@ -15,6 +15,7 @@ import {
   Calendar,
   QrCode,
   Sparkles,
+  AudioLines,
   User,
   LogOut,
   ChevronRight,
@@ -67,6 +68,7 @@ export const Navbar: React.FC = () => {
     { to: '/kegiatan', label: 'Jadwal & Kegiatan', icon: Calendar },
     { to: '/absensi', label: 'Absensi Anggota', icon: QrCode },
     { to: '/doa-dzikir', label: 'Doa & Dzikir Harian', icon: Sparkles },
+    { to: '/suara-ke-teks', label: 'Suara ke Teks (Catat Materi)', icon: AudioLines },
     { to: '/profil', label: 'Profil Saya', icon: User }
   ];
 

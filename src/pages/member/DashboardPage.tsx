@@ -18,7 +18,8 @@ import {
   ArrowUpRight,
   ShieldAlert,
   Play,
-  MapPin
+  MapPin,
+  AudioLines
 } from 'lucide-react';
 import { formatRupiah, formatShortDate, getHijriDate } from '@/utils/formatters';
 
@@ -398,6 +399,35 @@ export const DashboardPage: React.FC = () => {
             );
           })}
         </div>
+
+        {/* Fitur Tambahan: Suara ke Teks untuk Merangkum Materi Belajar */}
+        <Link
+          to="/suara-ke-teks"
+          className="mt-3.5 flex items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-teal-50 via-emerald-50/90 to-white border border-emerald-200/90 hover:border-emerald-400 hover:shadow-md transition-all group"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shadow-xs shrink-0 transition-transform group-hover:scale-105">
+              <AudioLines className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h3 className="font-extrabold text-xs sm:text-sm text-emerald-950 truncate">
+                  Suara ke Teks — Rangkum Materi Belajar
+                </h3>
+                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-emerald-600 text-white shrink-0">
+                  Baru
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                Ubah suara ucapan materi kuliah/kajian menjadi teks akurat, ringkasan poin, &amp; langsung bisa disalin
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 text-xs font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform shrink-0">
+            <span className="hidden sm:inline">Buka</span>
+            <ChevronRight className="w-4 h-4" />
+          </div>
+        </Link>
       </div>
 
       {/* Section 2 Columns: Surah Pilihan / Terakhir Dibaca & Infaq Widget */}

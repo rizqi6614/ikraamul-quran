@@ -10,6 +10,7 @@ import {
   Calendar,
   QrCode,
   Sparkles,
+  AudioLines,
   User,
   ShieldCheck,
   ChevronRight,
@@ -38,6 +39,7 @@ export const DesktopSidebar: React.FC = () => {
     { to: '/kegiatan', label: 'Jadwal & Kegiatan', icon: Calendar },
     { to: '/absensi', label: 'Absensi Anggota', icon: QrCode },
     { to: '/doa-dzikir', label: 'Doa & Dzikir Harian', icon: Sparkles },
+    { to: '/suara-ke-teks', label: 'Suara ke Teks', icon: AudioLines },
     { to: '/profil', label: 'Profil Saya', icon: User }
   ];
 
