@@ -288,3 +288,59 @@ export interface DoaItem {
   reference: string;
   counterTarget?: number;
 }
+
+/* Ruang Meet IQ (WebRTC P2P — Tanpa Batas Waktu) */
+export type MeetRoomCategory =
+  | 'Setoran Hafalan'
+  | 'Talaqqi'
+  | 'Murojaah'
+  | 'Kajian'
+  | 'Rapat'
+  | 'Umum';
+
+export type MeetRoomStatus = 'live' | 'scheduled' | 'ended';
+
+export interface MeetRoom {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  category: MeetRoomCategory;
+  hostId: string;
+  hostName: string;
+  hostRole: UserRole;
+  status: MeetRoomStatus;
+  scheduledAt?: string;
+  startedAt?: string;
+  endedAt?: string;
+  pin?: string;
+  activityId?: string;
+  maxParticipants: number;
+  externalUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MeetParticipant {
+  peerId: string;
+  uid: string;
+  name: string;
+  role: UserRole;
+  photoURL?: string;
+  programStudi?: string;
+  micOn: boolean;
+  camOn: boolean;
+  handRaised: boolean;
+  screenSharing: boolean;
+  joinedAt: string;
+  lastSeen: number;
+}
+
+export interface MeetChatMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: UserRole;
+  text: string;
+  sentAt: string;
+}

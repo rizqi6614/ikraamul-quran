@@ -15,8 +15,10 @@ import {
   Sparkles,
   Trash2,
   Save,
-  Volume2
+  Volume2,
+  Video
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { formatShortDate, formatDateTime, formatSecondsToTime } from '@/utils/formatters';
 
 interface SavedRecording {
@@ -193,7 +195,7 @@ export const TalaqqiPage: React.FC = () => {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
             Talaqqi & Murojaah
@@ -202,6 +204,13 @@ export const TalaqqiPage: React.FC = () => {
             Bimbingan tahsin tatap muka bersama pembimbing & rekaman murojaah mandiri
           </p>
         </div>
+        <Link
+          to="/ruang-meet"
+          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-2xl text-xs font-bold shadow-xs transition shrink-0"
+        >
+          <Video className="w-4 h-4" />
+          <span>Buka Ruang Meet IQ</span>
+        </Link>
       </div>
 
       {/* Tabs (Matching reference mockup) */}

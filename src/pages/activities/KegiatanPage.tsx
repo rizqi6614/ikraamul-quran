@@ -12,7 +12,8 @@ import {
   Sparkles,
   Info,
   Trash2,
-  Plus
+  Plus,
+  Video
 } from 'lucide-react';
 import { formatDateTime, formatShortDate } from '@/utils/formatters';
 import { Link } from 'react-router-dom';
@@ -64,6 +65,13 @@ export const KegiatanPage: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Link
+            to="/ruang-meet"
+            className="px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-2xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs"
+          >
+            <Video className="w-4 h-4" />
+            <span>Ruang Meet</span>
+          </Link>
           {isAdmin && (
             <Link
               to="/admin/kegiatan"

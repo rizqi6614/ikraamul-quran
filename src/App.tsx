@@ -16,6 +16,12 @@ import { SetorHafalanPage } from '@/pages/tahfidz/SetorHafalanPage';
 import { TalaqqiPage } from '@/pages/tahfidz/TalaqqiPage';
 import { ProgressHafalanPage } from '@/pages/tahfidz/ProgressHafalanPage';
 import { PeringkatHafalanPage } from '@/pages/tahfidz/PeringkatHafalanPage';
+const RuangMeetPage = React.lazy(() =>
+  import('@/pages/meet/RuangMeetPage').then((m) => ({ default: m.RuangMeetPage }))
+);
+const MeetRoomCallPage = React.lazy(() =>
+  import('@/pages/meet/MeetRoomCallPage').then((m) => ({ default: m.MeetRoomCallPage }))
+);
 import { DoaDzikirPage } from '@/pages/member/DoaDzikirPage';
 import { SuaraKeTeksPage } from '@/pages/member/SuaraKeTeksPage';
 import { InfaqPage } from '@/pages/donations/InfaqPage';
@@ -95,6 +101,22 @@ export function App() {
             <Route path="/talaqqi" element={<TalaqqiPage />} />
             <Route path="/progres-hafalan" element={<ProgressHafalanPage />} />
             <Route path="/peringkat-hafalan" element={<PeringkatHafalanPage />} />
+            <Route
+              path="/ruang-meet"
+              element={
+                <React.Suspense fallback={<div className="p-10 text-center text-xs font-bold text-slate-500">Memuat Ruang Meet IQ...</div>}>
+                  <RuangMeetPage />
+                </React.Suspense>
+              }
+            />
+            <Route
+              path="/ruang-meet/:roomId"
+              element={
+                <React.Suspense fallback={<div className="p-10 text-center text-xs font-bold text-slate-500">Memuat Ruang Meet IQ...</div>}>
+                  <MeetRoomCallPage />
+                </React.Suspense>
+              }
+            />
             <Route path="/doa-dzikir" element={<DoaDzikirPage />} />
             <Route path="/suara-ke-teks" element={<SuaraKeTeksPage />} />
             <Route path="/infaq" element={<InfaqPage />} />

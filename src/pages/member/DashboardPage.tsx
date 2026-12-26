@@ -11,6 +11,7 @@ import {
   QrCode,
   TrendingUp,
   Trophy,
+  Video,
   ChevronRight,
   Clock,
   CheckCircle2,
@@ -23,6 +24,8 @@ import {
   AudioLines
 } from 'lucide-react';
 import { formatRupiah, formatShortDate, getHijriDate } from '@/utils/formatters';
+import { subscribeMeetRooms } from '@/services/meet/meetService';
+import { MeetRoom } from '@/types';
 
 interface PrayerTimes {
   imsak: string;
@@ -62,6 +65,14 @@ export const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
 
   const [prayerTimes, setPrayerTimes] = useState<PrayerTimes>(defaultPrayerTimes);
+  const [liveMeetRooms, setLiveMeetRooms] = useState<MeetRoom[]>([]);
+
+  useEffect(() => {
+    const unsub = subscribeMeetRooms((rooms) => {
+      setLiveMeetRooms(rooms.filter((r) => r.status === 'live'));
+    });
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     const fetchPrayerTimes = async () => {
@@ -400,6 +411,56 @@ export const DashboardPage: React.FC = () => {
             );
           })}
         </div>
+
+        {/* Ruang Meet IQ — Tanpa Batas Waktu */}
+        <Link
+          to={liveMeetRooms.length > 0 ? `/ruang-meet/${liveMeetRooms[0].id}` : '/ruang-meet'}
+          className={`mt-3.5 flex items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl border transition-all group ${
+            liveMeetRooms.length > 0
+              ? 'bg-gradient-to-r from-rose-50 via-emerald-50/80 to-white border-rose-300 shadow-xs hover:shadow-md'
+              : 'bg-gradient-to-r from-emerald-50 via-teal-50/80 to-white border-emerald-200/90 hover:border-emerald-400 hover:shadow-md'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 sm:w-11 sm:h-11 rounded-2xl text-white flex items-center justify-center shadow-xs shrink-0 transition-transform group-hover:scale-105 ${
+                liveMeetRooms.length > 0
+                  ? 'bg-gradient-to-br from-rose-500 to-emerald-600'
+                  : 'bg-gradient-to-br from-teal-600 to-emerald-700'
+              }`}
+            >
+              <Video className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h3 className="font-extrabold text-xs sm:text-sm text-emerald-950 truncate">
+                  {liveMeetRooms.length > 0
+                    ? `LIVE: ${liveMeetRooms[0].title}`
+                    : 'Ruang Meet IQ — Tanpa Batas Waktu'}
+                </h3>
+                {liveMeetRooms.length > 0 ? (
+                  <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-rose-600 text-white shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                    {liveMeetRooms.length} Live
+                  </span>
+                ) : (
+                  <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-teal-600 text-white shrink-0">
+                    Unlimited
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                {liveMeetRooms.length > 0
+                  ? `Host: ${liveMeetRooms[0].hostName} • Ketuk untuk langsung bergabung tanpa batas durasi`
+                  : 'Video/audio call khusus setoran hafalan, talaqqi & kegiatan tanpa terpotong waktu'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 text-xs font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform shrink-0">
+            <span className="hidden sm:inline">{liveMeetRooms.length > 0 ? 'Gabung' : 'Buka'}</span>
+            <ChevronRight className="w-4 h-4" />
+          </div>
+        </Link>
 
         {/* Papan Peringkat Hafalan — Motivasi Santri */}
         <Link
