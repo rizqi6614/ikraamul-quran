@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useAppStore } from '@/services/store/appStore';
 import {
   TrendingUp,
+  Trophy,
   Award,
   CheckCircle2,
   Calendar,
@@ -158,13 +159,22 @@ export const ProgressHafalanPage: React.FC = () => {
           </p>
         </div>
 
-        <Link
-          to="/setor-hafalan"
-          className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-2xl text-xs shadow-md transition flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>+ Setor Hafalan</span>
-        </Link>
+        <div className="flex items-center gap-2 shrink-0">
+          <Link
+            to="/peringkat-hafalan"
+            className="px-3.5 py-2.5 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 font-bold rounded-2xl text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Trophy className="w-4 h-4 text-amber-600" />
+            <span>Peringkat</span>
+          </Link>
+          <Link
+            to="/setor-hafalan"
+            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-2xl text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>+ Setor Hafalan</span>
+          </Link>
+        </div>
       </div>
 
       {/* Summary KPI Cards Dinamis Sesuai Hafalan Anggota */}

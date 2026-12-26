@@ -10,6 +10,7 @@ import {
   HeartHandshake,
   QrCode,
   TrendingUp,
+  Trophy,
   ChevronRight,
   Clock,
   CheckCircle2,
@@ -399,6 +400,35 @@ export const DashboardPage: React.FC = () => {
             );
           })}
         </div>
+
+        {/* Papan Peringkat Hafalan — Motivasi Santri */}
+        <Link
+          to="/peringkat-hafalan"
+          className="mt-3.5 flex items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-50 via-yellow-50/70 to-white border border-amber-200/90 hover:border-amber-400 hover:shadow-md transition-all group"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-white flex items-center justify-center shadow-xs shrink-0 transition-transform group-hover:scale-105">
+              <Trophy className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h3 className="font-extrabold text-xs sm:text-sm text-amber-950 truncate">
+                  Peringkat Hafalan Terbaik (1, 2, 3 &amp; Seterusnya)
+                </h3>
+                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-amber-500 text-white shrink-0">
+                  Motivasi
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                Lihat klasemen hafalan terbanyak santri IQ UNINUS untuk saling memotivasi dalam kebaikan
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 text-xs font-bold text-amber-700 group-hover:translate-x-0.5 transition-transform shrink-0">
+            <span className="hidden sm:inline">Lihat</span>
+            <ChevronRight className="w-4 h-4" />
+          </div>
+        </Link>
 
         {/* Fitur Tambahan: Suara ke Teks untuk Merangkum Materi Belajar */}
         <Link

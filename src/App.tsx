@@ -15,6 +15,7 @@ import { QuranDetailPage } from '@/pages/quran/QuranDetailPage';
 import { SetorHafalanPage } from '@/pages/tahfidz/SetorHafalanPage';
 import { TalaqqiPage } from '@/pages/tahfidz/TalaqqiPage';
 import { ProgressHafalanPage } from '@/pages/tahfidz/ProgressHafalanPage';
+import { PeringkatHafalanPage } from '@/pages/tahfidz/PeringkatHafalanPage';
 import { DoaDzikirPage } from '@/pages/member/DoaDzikirPage';
 import { SuaraKeTeksPage } from '@/pages/member/SuaraKeTeksPage';
 import { InfaqPage } from '@/pages/donations/InfaqPage';
@@ -93,6 +94,7 @@ export function App() {
             <Route path="/setor-hafalan" element={<SetorHafalanPage />} />
             <Route path="/talaqqi" element={<TalaqqiPage />} />
             <Route path="/progres-hafalan" element={<ProgressHafalanPage />} />
+            <Route path="/peringkat-hafalan" element={<PeringkatHafalanPage />} />
             <Route path="/doa-dzikir" element={<DoaDzikirPage />} />
             <Route path="/suara-ke-teks" element={<SuaraKeTeksPage />} />
             <Route path="/infaq" element={<InfaqPage />} />
