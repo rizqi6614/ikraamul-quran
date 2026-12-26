@@ -557,9 +557,15 @@ export const useWebRTCRoom = ({
 
   const toggleMic = useCallback(async () => {
     // If audio mixer is active (sharing screen with system audio), mute/unmute ONLY the mic gain
-    // so shared video/PPT audio keeps playing seamlessly!
+    // and keep underlying mic track enabled so shared video/PPT audio keeps playing seamlessly!
     if (micGainRef.current) {
       const next = !micOn;
+      if (micTrackBeforeShareRef.current && micTrackBeforeShareRef.current.readyState === 'live') {
+        micTrackBeforeShareRef.current.enabled = next;
+      }
+      if (audioMixerCtxRef.current && audioMixerCtxRef.current.state === 'suspended') {
+        await audioMixerCtxRef.current.resume().catch(() => {});
+      }
       micGainRef.current.gain.value = next ? 1 : 0;
       micOnRef.current = next;
       setMicOn(next);
@@ -568,7 +574,15 @@ export const useWebRTCRoom = ({
     }
 
     const stream = localStreamRef.current;
-    if (!stream || stream.getAudioTracks().length === 0) {
+    // Note: if screen share is active with screen audio ONLY (no mic yet), still allow acquiring mic
+    const hasMicTrack = Boolean(
+      stream &&
+        stream
+          .getAudioTracks()
+          .some((t) => t.readyState === 'live' && t.id !== screenAudioTrackRef.current?.id)
+    );
+
+    if (!stream || !hasMicTrack) {
       // Try requesting microphone now
       try {
         const audioStream = await navigator.mediaDevices.getUserMedia({
@@ -581,21 +595,65 @@ export const useWebRTCRoom = ({
         const newTrack = audioStream.getAudioTracks()[0];
         if (!localStreamRef.current) {
           localStreamRef.current = new MediaStream([newTrack]);
+        }
+
+        // If screen share with system audio is active, mix the newly acquired mic with screen audio
+        if (isScreenSharingRef.current && screenAudioTrackRef.current?.readyState === 'live') {
+          micTrackBeforeShareRef.current = newTrack;
+          try {
+            const AudioCtx =
+              window.AudioContext ||
+              (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            const ctx = new AudioCtx();
+            audioMixerCtxRef.current = ctx;
+            if (ctx.state === 'suspended') {
+              await ctx.resume().catch(() => {});
+            }
+            const dest = ctx.createMediaStreamDestination();
+
+            const micSource = ctx.createMediaStreamSource(new MediaStream([newTrack]));
+            const micGain = ctx.createGain();
+            micGain.gain.value = 1;
+            micGainRef.current = micGain;
+            micSource.connect(micGain).connect(dest);
+
+            const screenSource = ctx.createMediaStreamSource(
+              new MediaStream([screenAudioTrackRef.current])
+            );
+            const screenGain = ctx.createGain();
+            screenGain.gain.value = 1;
+            screenSource.connect(screenGain).connect(dest);
+
+            const mixedAudioTrack = dest.stream.getAudioTracks()[0];
+            if (mixedAudioTrack) {
+              localStreamRef.current
+                .getAudioTracks()
+                .forEach((t) => localStreamRef.current?.removeTrack(t));
+              localStreamRef.current.addTrack(mixedAudioTrack);
+            }
+          } catch {
+            localStreamRef.current.addTrack(newTrack);
+          }
         } else {
           localStreamRef.current.addTrack(newTrack);
         }
+
+        const outboundAudioTrack = localStreamRef.current.getAudioTracks()[0] || newTrack;
         pcsRef.current.forEach((pc, pid) => {
           const audioTransceiver = pc
             .getTransceivers()
-            .find((t) => t.receiver.track.kind === 'audio');
+            .find((t) => t.receiver.track.kind === 'audio' || t.sender.track?.kind === 'audio');
           if (audioTransceiver) {
-            if (audioTransceiver.direction === 'recvonly') {
+            const prevDir = audioTransceiver.direction;
+            if (prevDir === 'recvonly' || prevDir === 'inactive') {
               audioTransceiver.direction = 'sendrecv';
             }
-            void audioTransceiver.sender.replaceTrack(newTrack);
-            void initiateOffer(pid, false);
+            void audioTransceiver.sender.replaceTrack(outboundAudioTrack);
+            if (prevDir === 'recvonly' || prevDir === 'inactive') {
+              void initiateOffer(pid, false);
+            }
           } else if (localStreamRef.current) {
-            pc.addTrack(newTrack, localStreamRef.current);
+            pc.addTrack(outboundAudioTrack, localStreamRef.current);
             void initiateOffer(pid, false);
           }
         });
@@ -648,7 +706,12 @@ export const useWebRTCRoom = ({
   }, [roomMode]);
 
   const replaceOutboundTrack = useCallback(
-    async (kind: 'video' | 'audio', track: MediaStreamTrack | null, forceRenegotiate = false) => {
+    async (
+      kind: 'video' | 'audio',
+      track: MediaStreamTrack | null,
+      deferRenegotiate = false
+    ): Promise<Set<string>> => {
+      const peersToOffer = new Set<string>();
       const entries = Array.from(pcsRef.current.entries());
       await Promise.all(
         entries.map(async ([pid, pc]) => {
@@ -658,7 +721,10 @@ export const useWebRTCRoom = ({
 
           if (transceiver) {
             const prevDir = transceiver.direction;
-            if (track && (prevDir === 'recvonly' || prevDir === 'inactive')) {
+            const needsDirectionUpgrade = Boolean(
+              track && (prevDir === 'recvonly' || prevDir === 'inactive')
+            );
+            if (needsDirectionUpgrade) {
               transceiver.direction = 'sendrecv';
             }
             try {
@@ -666,19 +732,28 @@ export const useWebRTCRoom = ({
             } catch {
               // ignore replaceTrack errors when peer closed mid-flight
             }
-            if (track && (forceRenegotiate || prevDir === 'recvonly' || prevDir === 'inactive')) {
-              await initiateOffer(pid, false);
+            if (needsDirectionUpgrade) {
+              if (deferRenegotiate) {
+                peersToOffer.add(pid);
+              } else {
+                await initiateOffer(pid, false);
+              }
             }
           } else if (track && localStreamRef.current) {
             try {
               pc.addTrack(track, localStreamRef.current);
-              await initiateOffer(pid, false);
+              if (deferRenegotiate) {
+                peersToOffer.add(pid);
+              } else {
+                await initiateOffer(pid, false);
+              }
             } catch {
               // ignore addTrack errors
             }
           }
         })
       );
+      return peersToOffer;
     },
     [initiateOffer, localStreamRef]
   );
@@ -786,11 +861,14 @@ export const useWebRTCRoom = ({
       }
 
       // Mix mic + shared screen/video audio so BOTH voice and PPT/video audio are transmitted!
+      const peersToOffer = new Set<string>();
       if (incomingAudioTrack) {
         const currentMicTrack = localStreamRef.current.getAudioTracks()[0] || null;
         micTrackBeforeShareRef.current = currentMicTrack;
 
         if (currentMicTrack && currentMicTrack.readyState === 'live') {
+          // Ensure raw mic track stays enabled while mixer gain handles mute/unmute
+          currentMicTrack.enabled = true;
           try {
             const AudioCtx =
               window.AudioContext ||
@@ -821,27 +899,38 @@ export const useWebRTCRoom = ({
                 .getAudioTracks()
                 .forEach((t) => localStreamRef.current?.removeTrack(t));
               localStreamRef.current.addTrack(mixedAudioTrack);
-              await replaceOutboundTrack('audio', mixedAudioTrack, true);
+              const audioPeers = await replaceOutboundTrack('audio', mixedAudioTrack, true);
+              audioPeers.forEach((p) => peersToOffer.add(p));
             }
           } catch {
-            // Fallback: send screen audio track directly
-            localStreamRef.current
-              .getAudioTracks()
-              .forEach((t) => localStreamRef.current?.removeTrack(t));
-            localStreamRef.current.addTrack(incomingAudioTrack);
-            await replaceOutboundTrack('audio', incomingAudioTrack, true);
+            // Fallback: keep mic working if mixing fails, or send screen audio if no mic
+            if (!micOnRef.current) {
+              localStreamRef.current
+                .getAudioTracks()
+                .forEach((t) => localStreamRef.current?.removeTrack(t));
+              localStreamRef.current.addTrack(incomingAudioTrack);
+              const audioPeers = await replaceOutboundTrack('audio', incomingAudioTrack, true);
+              audioPeers.forEach((p) => peersToOffer.add(p));
+            }
           }
         } else {
           // No mic: send screen/video audio directly
           localStreamRef.current.addTrack(incomingAudioTrack);
-          await replaceOutboundTrack('audio', incomingAudioTrack, true);
+          const audioPeers = await replaceOutboundTrack('audio', incomingAudioTrack, true);
+          audioPeers.forEach((p) => peersToOffer.add(p));
         }
         setScreenShareHasAudio(true);
       } else {
         setScreenShareHasAudio(false);
       }
 
-      await replaceOutboundTrack('video', screenTrack, true);
+      const videoPeers = await replaceOutboundTrack('video', screenTrack, true);
+      videoPeers.forEach((p) => peersToOffer.add(p));
+
+      // Trigger at most ONE renegotiation offer per peer after both audio & video tracks are attached
+      if (peersToOffer.size > 0) {
+        await Promise.all(Array.from(peersToOffer).map((pid) => initiateOffer(pid, false)));
+      }
 
       screenTrack.onended = () => {
         void stopScreenShare();

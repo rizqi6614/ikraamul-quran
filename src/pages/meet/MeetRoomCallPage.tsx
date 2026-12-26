@@ -112,6 +112,7 @@ const VideoTile: React.FC<{
   const [imgErr, setImgErr] = useState(false);
   const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
   const [hasFrame, setHasFrame] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
 
   const trackKey = stream
     ? stream
@@ -143,26 +144,31 @@ const VideoTile: React.FC<{
       if (el.srcObject !== stream) {
         el.srcObject = stream;
       }
+      if (!isLocal) {
+        el.muted = false;
+      }
       const playPromise = el.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
-          // Retry muted if browser autoplay policy blocks unmuted remote video
+          // Retry muted if browser autoplay policy blocks unmuted remote audio, and show unmute button
           if (!isLocal) {
             el.muted = true;
+            setAudioBlocked(true);
             void el.play().catch(() => {});
           }
         });
       }
-      checkFrame();
     } else {
       el.srcObject = null;
-      setHasFrame(false);
     }
 
     const onStreamTrackChange = () => {
       if (stream) {
         el.srcObject = null;
         el.srcObject = stream;
+        if (!isLocal) {
+          el.muted = false;
+        }
         void el.play().catch(() => {});
       }
       checkFrame();
@@ -267,6 +273,24 @@ const VideoTile: React.FC<{
             {subtitle && <p className="text-[11px] text-slate-400">{subtitle}</p>}
           </div>
         </div>
+      )}
+
+      {/* Top left audio-unblock button if browser autoplay muted remote audio */}
+      {!isLocal && audioBlocked && (
+        <button
+          type="button"
+          onClick={() => {
+            const el = videoRef.current;
+            if (!el) return;
+            el.muted = false;
+            setAudioBlocked(false);
+            void el.play().catch(() => {});
+          }}
+          className="absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 text-[11px] font-extrabold shadow-lg cursor-pointer"
+        >
+          <Volume2 className="w-3.5 h-3.5" />
+          <span>Aktifkan Suara</span>
+        </button>
       )}
 
       {/* Top right controls */}
