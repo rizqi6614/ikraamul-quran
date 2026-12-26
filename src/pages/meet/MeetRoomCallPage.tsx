@@ -264,11 +264,24 @@ export const MeetRoomCallPage: React.FC = () => {
   // Pre-join camera/mic preview
   const roomIdForPreview = room?.id;
   const roomStatusForPreview = room?.status;
+  const isKajianBesarPreview = room?.roomMode === 'kajian_besar';
+  const isHostPreview = Boolean(room && currentUser && room.hostId === currentUser.uid);
+
   useEffect(() => {
     if (joined || !roomIdForPreview || roomStatusForPreview === 'ended') return;
     let cancelled = false;
 
     const initPreview = async () => {
+      // In Kajian Besar mode, non-host members join cleanly as listeners (saves bandwidth & CPU for 40+ members)
+      if (isKajianBesarPreview && !isHostPreview) {
+        setPreMicOn(false);
+        setPreCamOn(false);
+        setPreMediaNote(
+          'Mode Kajian Besar aktif — Anda akan masuk sebagai pendengar ringan. Anda bisa menyalakan mic / angkat tangan kapan saja.'
+        );
+        return;
+      }
+
       if (!navigator.mediaDevices?.getUserMedia) {
         setPreMediaNote('Browser tidak mendukung kamera/mikrofon. Anda tetap bisa bergabung dalam mode dengar & chat.');
         setPreMicOn(false);
@@ -321,7 +334,7 @@ export const MeetRoomCallPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [joined, roomIdForPreview, roomStatusForPreview]);
+  }, [joined, roomIdForPreview, roomStatusForPreview, isKajianBesarPreview, isHostPreview]);
 
   // Attach preview stream to video tag
   useEffect(() => {
@@ -357,6 +370,8 @@ export const MeetRoomCallPage: React.FC = () => {
     joined,
     initialMicOn: preMicOn,
     initialCamOn: preCamOn,
+    roomMode: room?.roomMode || 'interaktif',
+    hostId: room?.hostId,
     localStreamRef
   });
 
@@ -580,6 +595,16 @@ export const MeetRoomCallPage: React.FC = () => {
                 <p>
                   Host: <strong className="text-slate-900">{room.hostName}</strong>
                 </p>
+                <p>
+                  Kapasitas:{' '}
+                  <strong className="text-emerald-800">
+                    Hingga {room.maxParticipants || 50} Peserta
+                  </strong>{' '}
+                  •{' '}
+                  <span>
+                    {room.roomMode === 'kajian_besar' ? 'Mode Kajian Besar' : 'Mode Interaktif'}
+                  </span>
+                </p>
                 {room.scheduledAt && room.status === 'scheduled' && (
                   <p>Jadwal: {formatDateTime(room.scheduledAt)}</p>
                 )}
@@ -676,10 +701,37 @@ export const MeetRoomCallPage: React.FC = () => {
   };
 
   const localTileId = '__local__';
+  const isKajianBesar = room.roomMode === 'kajian_besar';
   const pinnedRemote: RemotePeerState | undefined =
     pinnedId && pinnedId !== localTileId
       ? webrtc.remotePeers.find((p) => p.peerId === pinnedId)
       : undefined;
+
+  // In Kajian Besar or when >9 participants join, keep the main stage focused on Host + active speakers
+  // while rendering passive listeners in a compact strip so phones stay fast even with 40–100+ members.
+  const useCompactListenerStrip = isKajianBesar || totalParticipants > 9;
+  const stagePeers = useCompactListenerStrip
+    ? webrtc.remotePeers.filter(
+        (p) =>
+          p.participant.uid === room.hostId ||
+          p.participant.micOn ||
+          p.participant.camOn ||
+          p.participant.screenSharing ||
+          p.participant.handRaised
+      )
+    : webrtc.remotePeers;
+  const listenerPeers = useCompactListenerStrip
+    ? webrtc.remotePeers.filter((p) => !stagePeers.some((sp) => sp.peerId === p.peerId))
+    : [];
+  const showLocalOnStage =
+    !useCompactListenerStrip ||
+    room.hostId === currentUser?.uid ||
+    webrtc.micOn ||
+    webrtc.camOn ||
+    webrtc.screenSharing ||
+    webrtc.handRaised ||
+    stagePeers.length === 0;
+  const stageCount = (showLocalOnStage ? 1 : 0) + stagePeers.length;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col">
@@ -804,7 +856,7 @@ export const MeetRoomCallPage: React.FC = () => {
               </div>
 
               <div className="flex lg:flex-col gap-2 overflow-x-auto lg:overflow-y-auto lg:w-56 shrink-0">
-                {pinnedId !== localTileId && (
+                {pinnedId !== localTileId && showLocalOnStage && (
                   <div className="min-w-44 lg:min-w-0">
                     <VideoTile
                       stream={webrtc.localDisplayStream}
@@ -820,7 +872,7 @@ export const MeetRoomCallPage: React.FC = () => {
                     />
                   </div>
                 )}
-                {webrtc.remotePeers
+                {stagePeers
                   .filter((p) => p.peerId !== pinnedId)
                   .map((peer) => (
                     <div key={peer.peerId} className="min-w-44 lg:min-w-0">
@@ -841,22 +893,24 @@ export const MeetRoomCallPage: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className={`grid gap-3 ${getGridClass(totalParticipants)}`}>
-              <VideoTile
-                stream={webrtc.localDisplayStream}
-                name={currentUser?.fullName || 'Anda'}
-                subtitle={currentUser?.programStudi}
-                photoURL={currentUser?.photoURL}
-                micOn={webrtc.micOn}
-                camOn={webrtc.camOn}
-                handRaised={webrtc.handRaised}
-                screenSharing={webrtc.screenSharing}
-                isLocal
-                isHost={room.hostId === currentUser?.uid}
-                onTogglePin={() => setPinnedId(localTileId)}
-              />
+            <div className={`grid gap-3 ${getGridClass(stageCount)}`}>
+              {showLocalOnStage && (
+                <VideoTile
+                  stream={webrtc.localDisplayStream}
+                  name={currentUser?.fullName || 'Anda'}
+                  subtitle={currentUser?.programStudi}
+                  photoURL={currentUser?.photoURL}
+                  micOn={webrtc.micOn}
+                  camOn={webrtc.camOn}
+                  handRaised={webrtc.handRaised}
+                  screenSharing={webrtc.screenSharing}
+                  isLocal
+                  isHost={room.hostId === currentUser?.uid}
+                  onTogglePin={() => setPinnedId(localTileId)}
+                />
+              )}
 
-              {webrtc.remotePeers.map((peer) => (
+              {stagePeers.map((peer) => (
                 <VideoTile
                   key={peer.peerId}
                   stream={peer.stream}
@@ -872,6 +926,28 @@ export const MeetRoomCallPage: React.FC = () => {
                   onTogglePin={() => setPinnedId(peer.peerId)}
                 />
               ))}
+            </div>
+          )}
+
+          {/* Compact Listener Strip for Kajian Besar (40–100+ participants) */}
+          {listenerPeers.length > 0 && (
+            <div className="mt-4 bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
+              <p className="text-[11px] font-bold text-slate-400 mb-2">
+                Pendengar Lainnya ({listenerPeers.length})
+              </p>
+              <div className="flex flex-wrap gap-2 max-h-28 overflow-y-auto">
+                {listenerPeers.map((peer) => (
+                  <div
+                    key={peer.peerId}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800 text-slate-200 text-[11px] font-semibold"
+                  >
+                    <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[9px] font-black flex items-center justify-center shrink-0">
+                      {getInitials(peer.participant.name)}
+                    </span>
+                    <span className="max-w-32 truncate">{peer.participant.name}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

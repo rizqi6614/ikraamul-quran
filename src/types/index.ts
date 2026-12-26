@@ -299,6 +299,7 @@ export type MeetRoomCategory =
   | 'Umum';
 
 export type MeetRoomStatus = 'live' | 'scheduled' | 'ended';
+export type MeetRoomMode = 'interaktif' | 'kajian_besar';
 
 export interface MeetRoom {
   id: string;
@@ -306,6 +307,7 @@ export interface MeetRoom {
   title: string;
   description: string;
   category: MeetRoomCategory;
+  roomMode?: MeetRoomMode;
   hostId: string;
   hostName: string;
   hostRole: UserRole;

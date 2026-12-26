@@ -11,7 +11,7 @@ import {
   addDoc
 } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
-import { MeetChatMessage, MeetParticipant, UserProfile } from '@/types';
+import { MeetChatMessage, MeetParticipant, MeetRoomMode, UserProfile } from '@/types';
 
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -48,6 +48,8 @@ interface UseWebRTCRoomOptions {
   joined: boolean;
   initialMicOn: boolean;
   initialCamOn: boolean;
+  roomMode?: MeetRoomMode;
+  hostId?: string;
   localStreamRef: React.MutableRefObject<MediaStream | null>;
 }
 
@@ -57,6 +59,8 @@ export const useWebRTCRoom = ({
   joined,
   initialMicOn,
   initialCamOn,
+  roomMode = 'interaktif',
+  hostId,
   localStreamRef
 }: UseWebRTCRoomOptions) => {
   const peerIdRef = useRef<string>('');
@@ -192,7 +196,25 @@ export const useWebRTCRoom = ({
 
       pc.onconnectionstatechange = () => {
         syncRemotePeersUI();
-        if (pc.connectionState === 'failed') {
+        if (pc.connectionState === 'connected') {
+          // Adaptive bitrate cap for larger rooms so phones & Wi-Fi stay smooth
+          const shouldCap = roomMode === 'kajian_besar' || participantsMapRef.current.size > 6;
+          pc.getSenders().forEach((sender) => {
+            if (sender.track?.kind === 'video') {
+              try {
+                const params = sender.getParameters();
+                if (!params.encodings || params.encodings.length === 0) {
+                  params.encodings = [{}];
+                }
+                params.encodings[0].maxBitrate = shouldCap ? 220_000 : 800_000;
+                params.encodings[0].maxFramerate = shouldCap ? 15 : 24;
+                void sender.setParameters(params).catch(() => {});
+              } catch {
+                // ignore unsupported browser parameter errors
+              }
+            }
+          });
+        } else if (pc.connectionState === 'failed') {
           try {
             pc.restartIce();
           } catch {
@@ -203,7 +225,7 @@ export const useWebRTCRoom = ({
 
       return pc;
     },
-    [attachLocalTracks, sendSignal, syncRemotePeersUI]
+    [attachLocalTracks, sendSignal, syncRemotePeersUI, roomMode]
   );
 
   const flushPendingIce = useCallback(async (remotePeerId: string, pc: RTCPeerConnection) => {
@@ -322,10 +344,37 @@ export const useWebRTCRoom = ({
 
         participantsMapRef.current = nextMap;
 
-        // Deterministic offerer rule: smaller peerId initiates the offer
+        // Smart topology: in kajian_besar (40–100+ members), listeners only connect to Host or active speakers
+        const localIsHost = Boolean(hostId && user.uid === hostId);
+        const localParticipant = nextMap.get(localPeerId);
+        const localIsSpeaking = Boolean(
+          localIsHost ||
+            localParticipant?.micOn ||
+            localParticipant?.camOn ||
+            localParticipant?.screenSharing
+        );
+
         nextMap.forEach((p, pid) => {
           if (pid === localPeerId) return;
           if ((p.lastSeen || 0) < cutoff) return;
+
+          const remoteIsHostOrSpeaking = Boolean(
+            (hostId && p.uid === hostId) ||
+              p.micOn ||
+              p.camOn ||
+              p.screenSharing
+          );
+
+          const needConnection =
+            roomMode !== 'kajian_besar' || localIsSpeaking || remoteIsHostOrSpeaking;
+
+          if (!needConnection) {
+            if (pcsRef.current.has(pid)) {
+              closePeerConnection(pid);
+            }
+            return;
+          }
+
           if (!pcsRef.current.has(pid) && localPeerId < pid) {
             void initiateOffer(pid);
           }

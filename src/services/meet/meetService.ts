@@ -11,7 +11,7 @@ import {
   Unsubscribe
 } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
-import { MeetRoom, MeetRoomCategory, MeetRoomStatus, UserProfile } from '@/types';
+import { MeetRoom, MeetRoomCategory, MeetRoomMode, MeetRoomStatus, UserProfile } from '@/types';
 
 const MEET_ROOMS_COLLECTION = 'meetRooms';
 const LOCAL_STORAGE_KEY = 'iq_meet_rooms_v1';
@@ -121,6 +121,7 @@ export interface CreateMeetRoomInput {
   title: string;
   description: string;
   category: MeetRoomCategory;
+  roomMode?: MeetRoomMode;
   scheduledAt?: string;
   startImmediately: boolean;
   pin?: string;
@@ -143,6 +144,7 @@ export const createMeetRoom = async (
     title: input.title.trim(),
     description: input.description.trim(),
     category: input.category,
+    roomMode: input.roomMode || (input.maxParticipants && input.maxParticipants > 10 ? 'kajian_besar' : 'interaktif'),
     hostId: host.uid,
     hostName: host.fullName,
     hostRole: host.role,
@@ -152,7 +154,7 @@ export const createMeetRoom = async (
     ...(input.pin?.trim() ? { pin: input.pin.trim() } : {}),
     ...(input.activityId ? { activityId: input.activityId } : {}),
     ...(input.externalUrl?.trim() ? { externalUrl: input.externalUrl.trim() } : {}),
-    maxParticipants: input.maxParticipants || 8,
+    maxParticipants: input.maxParticipants || 50,
     createdAt: now,
     updatedAt: now
   };

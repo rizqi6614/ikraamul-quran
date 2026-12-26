@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppStore } from '@/services/store/appStore';
-import { MeetRoom, MeetRoomCategory } from '@/types';
+import { MeetRoom, MeetRoomCategory, MeetRoomMode } from '@/types';
 import {
   subscribeMeetRooms,
   subscribeActiveParticipantCounts,
@@ -59,6 +59,8 @@ export const RuangMeetPage: React.FC = () => {
   const [formTitle, setFormTitle] = useState('');
   const [formDesc, setFormDesc] = useState('');
   const [formCategory, setFormCategory] = useState<MeetRoomCategory>('Setoran Hafalan');
+  const [formRoomMode, setFormRoomMode] = useState<MeetRoomMode>('interaktif');
+  const [formMaxParticipants, setFormMaxParticipants] = useState<number>(50);
   const [formStartNow, setFormStartNow] = useState(true);
   const [formScheduledAt, setFormScheduledAt] = useState('');
   const [formPin, setFormPin] = useState('');
@@ -134,12 +136,13 @@ export const RuangMeetPage: React.FC = () => {
           title: formTitle,
           description: formDesc || `Sesi ${formCategory} Ikraamul Qur’an UNINUS (tanpa batas waktu).`,
           category: formCategory,
+          roomMode: formRoomMode,
           startImmediately: formStartNow,
           scheduledAt: !formStartNow && formScheduledAt ? new Date(formScheduledAt).toISOString() : undefined,
           pin: formPin,
           activityId: formActivityId || undefined,
           externalUrl: formExternalUrl || undefined,
-          maxParticipants: 8
+          maxParticipants: formMaxParticipants
         },
         currentUser
       );
@@ -236,9 +239,9 @@ export const RuangMeetPage: React.FC = () => {
           </div>
           <div className="bg-white/10 backdrop-blur-xs rounded-2xl p-3 border border-white/10">
             <span className="text-[10px] sm:text-[11px] text-emerald-200 font-semibold block">
-              Rekomendasi Peserta
+              Kapasitas Ruang
             </span>
-            <p className="text-base sm:text-xl font-black mt-0.5">2–8 Org</p>
+            <p className="text-base sm:text-xl font-black mt-0.5">40–100+</p>
           </div>
         </div>
       </div>
@@ -278,7 +281,7 @@ export const RuangMeetPage: React.FC = () => {
           <div className="flex items-start gap-2.5">
             <Sparkles className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
             <p className="text-[11px] text-emerald-950 leading-relaxed">
-              <strong>Tips Kajian Besar (&gt;8 orang):</strong> Saat membuat ruang, Anda bisa menyertakan link cadangan Google Meet / Zoom opsional.
+              <strong>40+ Anggota IQ:</strong> Pilih mode <em>Kajian Besar</em> agar peserta masuk sebagai pendengar ringan &amp; tetap bisa Chat / Angkat Tangan.
             </p>
           </div>
           <Link
@@ -398,6 +401,11 @@ export const RuangMeetPage: React.FC = () => {
                       <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200/70">
                         {room.category}
                       </span>
+                      {room.roomMode === 'kajian_besar' && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-100 text-teal-900">
+                          Kajian Besar
+                        </span>
+                      )}
                       {room.pin && (
                         <span
                           className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200"
@@ -439,7 +447,7 @@ export const RuangMeetPage: React.FC = () => {
                       {room.status === 'live' && (
                         <span className="inline-flex items-center gap-1 font-bold text-emerald-700 shrink-0">
                           <Users className="w-3.5 h-3.5" />
-                          {pCount} online
+                          {pCount}/{room.maxParticipants || 50}
                         </span>
                       )}
                     </div>
@@ -707,9 +715,54 @@ export const RuangMeetPage: React.FC = () => {
                 </div>
               )}
 
+              {/* Mode Ruang & Kapasitas (Hingga 100 Peserta) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Mode Ruang
+                  </label>
+                  <select
+                    value={formRoomMode}
+                    onChange={(e) => {
+                      const mode = e.target.value as MeetRoomMode;
+                      setFormRoomMode(mode);
+                      if (mode === 'kajian_besar' && formMaxParticipants < 50) {
+                        setFormMaxParticipants(50);
+                      }
+                    }}
+                    className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-400"
+                  >
+                    <option value="interaktif">Interaktif (Setoran / Halaqah)</option>
+                    <option value="kajian_besar">Kajian Besar (40–100+ Anggota)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Kapasitas Maksimal
+                  </label>
+                  <select
+                    value={formMaxParticipants}
+                    onChange={(e) => setFormMaxParticipants(Number(e.target.value))}
+                    className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-400"
+                  >
+                    <option value={10}>10 Peserta (Kelompok Kecil)</option>
+                    <option value={25}>25 Peserta (Kelas / Rapat)</option>
+                    <option value={50}>50 Peserta (Seluruh Anggota IQ)</option>
+                    <option value={100}>100 Peserta (Kajian Akbar)</option>
+                  </select>
+                </div>
+              </div>
+
+              {formRoomMode === 'kajian_besar' && (
+                <p className="text-[11px] text-teal-800 bg-teal-50 border border-teal-200 rounded-2xl p-2.5 leading-relaxed">
+                  Dalam mode <strong>Kajian Besar</strong>, peserta selain host masuk dalam mode <strong>pendengar</strong> (kamera &amp; mic mati) agar hemat kuota &amp; ringan untuk 40+ anggota. Peserta tetap bisa Chat, Angkat Tangan, &amp; menyalakan mic saat dipersilakan.
+                </p>
+              )}
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Link Cadangan GMeet / Zoom (Opsional untuk &gt;8 peserta)
+                  Link Cadangan GMeet / Zoom (Opsional jika semua pakai video HD)
                 </label>
                 <input
                   type="url"
