@@ -180,19 +180,44 @@ export const useWebRTCRoom = ({
       attachLocalTracks(pc);
 
       pc.ontrack = (event) => {
-        const targetStream = remoteStreamsRef.current.get(remotePeerId) || new MediaStream();
-        if (event.streams && event.streams[0]) {
-          event.streams[0].getTracks().forEach((track) => {
-            if (!targetStream.getTracks().some((t) => t.id === track.id)) {
-              targetStream.addTrack(track);
+        const incomingTrack = event.track;
+        const incomingStream = event.streams && event.streams[0];
+        const prevStream = remoteStreamsRef.current.get(remotePeerId);
+        const tracksToKeep: MediaStreamTrack[] = [];
+
+        if (prevStream) {
+          prevStream.getTracks().forEach((existing) => {
+            if (existing.readyState !== 'ended' && existing.kind !== incomingTrack.kind) {
+              tracksToKeep.push(existing);
             }
           });
-        } else if (event.track) {
-          if (!targetStream.getTracks().some((t) => t.id === event.track.id)) {
-            targetStream.addTrack(event.track);
-          }
         }
-        remoteStreamsRef.current.set(remotePeerId, targetStream);
+
+        // Collect all live tracks from incomingStream (if present) or fallback to incomingTrack
+        const incomingTracks = incomingStream ? incomingStream.getTracks() : [incomingTrack];
+        incomingTracks.forEach((t) => {
+          if (t.readyState === 'ended') return;
+          const idx = tracksToKeep.findIndex((existing) => existing.kind === t.kind);
+          if (idx >= 0) {
+            tracksToKeep[idx] = t;
+          } else {
+            tracksToKeep.push(t);
+          }
+        });
+
+        // Always create a NEW MediaStream reference so React detects the change and updates <video>.srcObject
+        const nextStream = new MediaStream(tracksToKeep);
+        remoteStreamsRef.current.set(remotePeerId, nextStream);
+
+        // When a previously muted WebRTC track receives real media frames, clone stream ref to force video refresh
+        incomingTrack.onunmute = () => {
+          const cur = remoteStreamsRef.current.get(remotePeerId);
+          if (cur) {
+            remoteStreamsRef.current.set(remotePeerId, new MediaStream(cur.getTracks()));
+          }
+          syncRemotePeersUI();
+        };
+
         syncRemotePeersUI();
       };
 
@@ -425,6 +450,13 @@ export const useWebRTCRoom = ({
 
               if (signal.type === 'offer') {
                 const desc = signal.payload as RTCSessionDescriptionInit;
+                if (pc.signalingState !== 'stable') {
+                  try {
+                    await pc.setLocalDescription({ type: 'rollback' });
+                  } catch {
+                    // ignore rollback errors on browsers that auto-handle
+                  }
+                }
                 await pc.setRemoteDescription(new RTCSessionDescription(desc));
                 await flushPendingIce(remotePeerId, pc);
                 const answer = await pc.createAnswer();
@@ -616,26 +648,37 @@ export const useWebRTCRoom = ({
   }, [roomMode]);
 
   const replaceOutboundTrack = useCallback(
-    (kind: 'video' | 'audio', track: MediaStreamTrack | null, forceRenegotiate = false) => {
-      pcsRef.current.forEach((pc, pid) => {
-        const transceiver = pc
-          .getTransceivers()
-          .find((t) => t.receiver.track.kind === kind || t.sender.track?.kind === kind);
+    async (kind: 'video' | 'audio', track: MediaStreamTrack | null, forceRenegotiate = false) => {
+      const entries = Array.from(pcsRef.current.entries());
+      await Promise.all(
+        entries.map(async ([pid, pc]) => {
+          const transceiver = pc
+            .getTransceivers()
+            .find((t) => t.receiver.track.kind === kind || t.sender.track?.kind === kind);
 
-        if (transceiver) {
-          const prevDir = transceiver.direction;
-          if (track && (prevDir === 'recvonly' || prevDir === 'inactive')) {
-            transceiver.direction = 'sendrecv';
+          if (transceiver) {
+            const prevDir = transceiver.direction;
+            if (track && (prevDir === 'recvonly' || prevDir === 'inactive')) {
+              transceiver.direction = 'sendrecv';
+            }
+            try {
+              await transceiver.sender.replaceTrack(track);
+            } catch {
+              // ignore replaceTrack errors when peer closed mid-flight
+            }
+            if (track && (forceRenegotiate || prevDir === 'recvonly' || prevDir === 'inactive')) {
+              await initiateOffer(pid, false);
+            }
+          } else if (track && localStreamRef.current) {
+            try {
+              pc.addTrack(track, localStreamRef.current);
+              await initiateOffer(pid, false);
+            } catch {
+              // ignore addTrack errors
+            }
           }
-          void transceiver.sender.replaceTrack(track).catch(() => {});
-          if (track && (forceRenegotiate || prevDir === 'recvonly' || prevDir === 'inactive')) {
-            void initiateOffer(pid, false);
-          }
-        } else if (track && localStreamRef.current) {
-          pc.addTrack(track, localStreamRef.current);
-          void initiateOffer(pid, false);
-        }
-      });
+        })
+      );
     },
     [initiateOffer, localStreamRef]
   );
@@ -672,10 +715,10 @@ export const useWebRTCRoom = ({
       camTrack.enabled = camOnRef.current;
       localStreamRef.current.getVideoTracks().forEach((t) => localStreamRef.current?.removeTrack(t));
       localStreamRef.current.addTrack(camTrack);
-      replaceOutboundTrack('video', camTrack, false);
+      await replaceOutboundTrack('video', camTrack, false);
     } else if (localStreamRef.current) {
       localStreamRef.current.getVideoTracks().forEach((t) => localStreamRef.current?.removeTrack(t));
-      replaceOutboundTrack('video', null, false);
+      await replaceOutboundTrack('video', null, false);
       camOnRef.current = false;
       setCamOn(false);
     }
@@ -688,9 +731,9 @@ export const useWebRTCRoom = ({
       if (origMicTrack.readyState === 'live') {
         origMicTrack.enabled = micOnRef.current;
         localStreamRef.current.addTrack(origMicTrack);
-        replaceOutboundTrack('audio', origMicTrack, false);
+        await replaceOutboundTrack('audio', origMicTrack, false);
       } else {
-        replaceOutboundTrack('audio', null, false);
+        await replaceOutboundTrack('audio', null, false);
       }
     }
 
@@ -754,6 +797,9 @@ export const useWebRTCRoom = ({
               (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
             const ctx = new AudioCtx();
             audioMixerCtxRef.current = ctx;
+            if (ctx.state === 'suspended') {
+              await ctx.resume().catch(() => {});
+            }
             const dest = ctx.createMediaStreamDestination();
 
             // Mic path with independent gain so presenter can mute mic while video keeps playing
@@ -775,7 +821,7 @@ export const useWebRTCRoom = ({
                 .getAudioTracks()
                 .forEach((t) => localStreamRef.current?.removeTrack(t));
               localStreamRef.current.addTrack(mixedAudioTrack);
-              replaceOutboundTrack('audio', mixedAudioTrack, true);
+              await replaceOutboundTrack('audio', mixedAudioTrack, true);
             }
           } catch {
             // Fallback: send screen audio track directly
@@ -783,19 +829,19 @@ export const useWebRTCRoom = ({
               .getAudioTracks()
               .forEach((t) => localStreamRef.current?.removeTrack(t));
             localStreamRef.current.addTrack(incomingAudioTrack);
-            replaceOutboundTrack('audio', incomingAudioTrack, true);
+            await replaceOutboundTrack('audio', incomingAudioTrack, true);
           }
         } else {
           // No mic: send screen/video audio directly
           localStreamRef.current.addTrack(incomingAudioTrack);
-          replaceOutboundTrack('audio', incomingAudioTrack, true);
+          await replaceOutboundTrack('audio', incomingAudioTrack, true);
         }
         setScreenShareHasAudio(true);
       } else {
         setScreenShareHasAudio(false);
       }
 
-      replaceOutboundTrack('video', screenTrack, true);
+      await replaceOutboundTrack('video', screenTrack, true);
 
       screenTrack.onended = () => {
         void stopScreenShare();

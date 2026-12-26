@@ -34,7 +34,9 @@ import {
   Maximize2,
   ChevronLeft,
   ChevronRight,
-  Volume2
+  Volume2,
+  Expand,
+  Shrink
 } from 'lucide-react';
 import { formatDateTime } from '@/utils/formatters';
 import { SharePresenterModal } from './SharePresenterModal';
@@ -86,6 +88,7 @@ const VideoTile: React.FC<{
   isLocal?: boolean;
   isHost?: boolean;
   isPinned?: boolean;
+  previewImageUrl?: string | null;
   connectionState?: RTCPeerConnectionState | 'new';
   onTogglePin?: () => void;
 }> = ({
@@ -100,50 +103,152 @@ const VideoTile: React.FC<{
   isLocal,
   isHost,
   isPinned,
+  previewImageUrl,
   connectionState,
   onTogglePin
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [imgErr, setImgErr] = useState(false);
+  const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
+  const [hasFrame, setHasFrame] = useState(false);
+
+  const trackKey = stream
+    ? stream
+        .getVideoTracks()
+        .map((t) => `${t.id}:${t.readyState}:${t.enabled ? 1 : 0}`)
+        .join('|')
+    : '';
 
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
-    if (stream) {
-      el.srcObject = stream;
+
+    const checkFrame = () => {
+      setHasFrame(el.videoWidth > 0 && el.videoHeight > 0);
+    };
+
+    const handleLoaded = () => {
+      checkFrame();
       void el.play().catch(() => {});
+    };
+
+    el.addEventListener('loadedmetadata', handleLoaded);
+    el.addEventListener('loadeddata', handleLoaded);
+    el.addEventListener('canplay', handleLoaded);
+    el.addEventListener('playing', checkFrame);
+    el.addEventListener('resize', checkFrame);
+
+    if (stream) {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          // Retry muted if browser autoplay policy blocks unmuted remote video
+          if (!isLocal) {
+            el.muted = true;
+            void el.play().catch(() => {});
+          }
+        });
+      }
+      checkFrame();
     } else {
       el.srcObject = null;
+      setHasFrame(false);
     }
-  }, [stream, camOn, screenSharing]);
+
+    const onStreamTrackChange = () => {
+      if (stream) {
+        el.srcObject = null;
+        el.srcObject = stream;
+        void el.play().catch(() => {});
+      }
+      checkFrame();
+    };
+
+    stream?.addEventListener('addtrack', onStreamTrackChange);
+    stream?.addEventListener('removetrack', onStreamTrackChange);
+
+    return () => {
+      el.removeEventListener('loadedmetadata', handleLoaded);
+      el.removeEventListener('loadeddata', handleLoaded);
+      el.removeEventListener('canplay', handleLoaded);
+      el.removeEventListener('playing', checkFrame);
+      el.removeEventListener('resize', checkFrame);
+      stream?.removeEventListener('addtrack', onStreamTrackChange);
+      stream?.removeEventListener('removetrack', onStreamTrackChange);
+    };
+  }, [stream, trackKey, camOn, screenSharing, isLocal]);
 
   const hasVideoTrack = Boolean(
     stream && stream.getVideoTracks().some((t) => t.readyState === 'live')
   );
-  const showVideo = hasVideoTrack && (camOn || screenSharing);
+  const showImagePreview = Boolean(previewImageUrl && screenSharing);
+  const showVideo = !showImagePreview && hasVideoTrack && (camOn || screenSharing);
+
+  const sizeClass = screenSharing
+    ? isPinned
+      ? 'w-full h-full flex-1 aspect-video max-h-[calc(100dvh-11.5rem)] lg:max-h-[calc(100dvh-9.5rem)] min-h-56'
+      : 'w-full col-span-full aspect-video max-h-[68dvh] min-h-56'
+    : isPinned
+    ? 'w-full h-full flex-1 min-h-60 max-h-[calc(100dvh-11rem)]'
+    : 'w-full min-h-44 sm:min-h-56';
 
   return (
     <div
-      className={`relative rounded-2xl sm:rounded-3xl overflow-hidden bg-slate-900 border transition flex items-center justify-center min-h-44 sm:min-h-56 ${
+      ref={containerRef}
+      className={`relative rounded-2xl sm:rounded-3xl overflow-hidden bg-slate-950 border transition flex items-center justify-center ${sizeClass} ${
         handRaised
           ? 'border-amber-400 ring-2 ring-amber-400/50'
           : isPinned
           ? 'border-emerald-400 ring-2 ring-emerald-400/40'
+          : screenSharing
+          ? 'border-blue-500/70 ring-1 ring-blue-400/40'
           : 'border-slate-700/80'
       }`}
     >
+      {/* Crisp direct slide preview for local presenter */}
+      {showImagePreview && previewImageUrl && (
+        <img
+          src={previewImageUrl}
+          alt="Slide presentasi"
+          className={`w-full h-full ${
+            fitMode === 'cover' ? 'object-cover' : 'object-contain'
+          } bg-slate-950`}
+        />
+      )}
+
       {/* Keep video element mounted so remote audio plays even when cam is off */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
         muted={isLocal}
-        className={`w-full h-full ${screenSharing ? 'object-contain bg-black' : 'object-cover'} ${
-          isLocal && !screenSharing ? 'scale-x-[-1]' : ''
-        } ${showVideo ? 'opacity-100' : 'opacity-0 absolute inset-0 pointer-events-none'}`}
+        className={`w-full h-full ${
+          screenSharing
+            ? fitMode === 'cover'
+              ? 'object-cover bg-slate-950'
+              : 'object-contain bg-slate-950'
+            : 'object-cover'
+        } ${isLocal && !screenSharing ? 'scale-x-[-1]' : ''} ${
+          showVideo ? 'opacity-100' : 'opacity-0 absolute inset-0 pointer-events-none'
+        }`}
       />
 
-      {!showVideo && (
+      {/* Loading indicator while waiting for first screen-share video frame */}
+      {showVideo && screenSharing && !hasFrame && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/90 text-slate-200 pointer-events-none px-4 text-center">
+          <div className="w-8 h-8 border-3 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
+          <p className="text-xs font-bold">Menyiapkan tampilan layar...</p>
+          <p className="text-[11px] text-slate-400 max-w-xs">
+            Jika tetap hitam setelah beberapa detik, coba tekan tombol <strong>Hubungkan Ulang</strong> atau pilih ulang jendela/tab.
+          </p>
+        </div>
+      )}
+
+      {!showVideo && !showImagePreview && (
         <div className="flex flex-col items-center justify-center gap-2.5 p-6 text-center">
           {photoURL && !imgErr ? (
             <img
@@ -165,7 +270,7 @@ const VideoTile: React.FC<{
       )}
 
       {/* Top right controls */}
-      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 z-10">
         {handRaised && (
           <span className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-amber-400 text-amber-950 text-[10px] font-black shadow-md animate-bounce">
             <Hand className="w-3 h-3" />
@@ -177,19 +282,36 @@ const VideoTile: React.FC<{
             Berbagi Layar
           </span>
         )}
-        {showVideo && (
+        {screenSharing && (showVideo || showImagePreview) && (
+          <button
+            type="button"
+            onClick={() => setFitMode((m) => (m === 'contain' ? 'cover' : 'contain'))}
+            className="p-1.5 rounded-xl bg-black/55 hover:bg-black/80 text-white transition cursor-pointer backdrop-blur-xs"
+            title={fitMode === 'contain' ? 'Perbesar / Isi layar' : 'Sesuaikan penuh'}
+          >
+            {fitMode === 'contain' ? <Expand className="w-3.5 h-3.5" /> : <Shrink className="w-3.5 h-3.5" />}
+          </button>
+        )}
+        {(showVideo || showImagePreview) && (
           <button
             type="button"
             onClick={() => {
-              const el = videoRef.current;
-              if (!el) return;
-              if (el.requestFullscreen) {
-                void el.requestFullscreen().catch(() => {});
-              } else if ((el as unknown as { webkitEnterFullscreen?: () => void }).webkitEnterFullscreen) {
-                (el as unknown as { webkitEnterFullscreen: () => void }).webkitEnterFullscreen();
+              const target = containerRef.current;
+              const videoEl = videoRef.current;
+              if (target?.requestFullscreen) {
+                if (document.fullscreenElement) {
+                  void document.exitFullscreen().catch(() => {});
+                } else {
+                  void target.requestFullscreen().catch(() => {});
+                }
+              } else if (
+                videoEl &&
+                (videoEl as unknown as { webkitEnterFullscreen?: () => void }).webkitEnterFullscreen
+              ) {
+                (videoEl as unknown as { webkitEnterFullscreen: () => void }).webkitEnterFullscreen();
               }
             }}
-            className="p-1.5 rounded-xl bg-black/50 hover:bg-black/75 text-white transition cursor-pointer backdrop-blur-xs"
+            className="p-1.5 rounded-xl bg-black/55 hover:bg-black/80 text-white transition cursor-pointer backdrop-blur-xs"
             title="Layar penuh"
           >
             <Maximize2 className="w-3.5 h-3.5" />
@@ -199,7 +321,7 @@ const VideoTile: React.FC<{
           <button
             type="button"
             onClick={onTogglePin}
-            className="p-1.5 rounded-xl bg-black/50 hover:bg-black/75 text-white transition cursor-pointer backdrop-blur-xs"
+            className="p-1.5 rounded-xl bg-black/55 hover:bg-black/80 text-white transition cursor-pointer backdrop-blur-xs"
             title={isPinned ? 'Lepas sematan' : 'Sematkan layar'}
           >
             {isPinned ? <PinOff className="w-3.5 h-3.5 text-emerald-300" /> : <Pin className="w-3.5 h-3.5" />}
@@ -448,10 +570,18 @@ export const MeetRoomCallPage: React.FC = () => {
 
   // Auto-spotlight whoever starts sharing screen so PPT/Word/PDF/Video fills the stage cleanly
   const activeScreenSharerPeer = webrtc.remotePeers.find((p) => p.participant.screenSharing);
-  const effectivePinnedId = pinnedId ?? activeScreenSharerPeer?.peerId ?? null;
+  const autoLocalSpotlight =
+    webrtc.screenSharing && (slideUrls.length > 0 || Boolean(localVideoFileUrl));
+  const effectivePinnedId =
+    pinnedId ??
+    activeScreenSharerPeer?.peerId ??
+    (autoLocalSpotlight ? '__local__' : null);
+
+  const slideImgRef = useRef<HTMLImageElement | null>(null);
 
   // Clean up local object URLs when leaving or stopping share
   const cleanupLocalPresenterMedia = () => {
+    slideImgRef.current = null;
     slideUrls.forEach((url) => URL.revokeObjectURL(url));
     setSlideUrls([]);
     setSlideIndex(0);
@@ -466,35 +596,52 @@ export const MeetRoomCallPage: React.FC = () => {
     }
   };
 
-  // Draw active slide image onto presenter canvas (1280x720 crisp aspect-fit)
-  const drawSlideToCanvas = (url: string) => {
+  // Paint an image object cleanly onto the 1280x720 presenter canvas (aspect-fit)
+  const paintSlideImage = (img: HTMLImageElement) => {
     const canvas = presenterCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const img = new Image();
-    img.onload = () => {
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      const scale = Math.min(canvas.width / img.width, canvas.height / img.height);
-      const w = img.width * scale;
-      const h = img.height * scale;
-      const x = (canvas.width - w) / 2;
-      const y = (canvas.height - h) / 2;
-      ctx.drawImage(img, x, y, w, h);
-    };
-    img.src = url;
+    ctx.fillStyle = '#020617';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const scale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
+    const w = img.naturalWidth * scale;
+    const h = img.naturalHeight * scale;
+    const x = (canvas.width - w) / 2;
+    const y = (canvas.height - h) / 2;
+    ctx.drawImage(img, x, y, w, h);
   };
 
+  // Load slide image onto presenter canvas and resolve once first frame is painted
+  const drawSlideToCanvas = (url: string): Promise<void> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        slideImgRef.current = img;
+        paintSlideImage(img);
+        resolve();
+      };
+      img.onerror = () => resolve();
+      img.src = url;
+    });
+
+  // Repaint active slide periodically so late-joining peers & WebRTC encoders never show black
   useEffect(() => {
-    if (slideUrls.length > 0 && slideUrls[slideIndex]) {
-      drawSlideToCanvas(slideUrls[slideIndex]);
-    }
+    if (slideUrls.length === 0 || !slideUrls[slideIndex]) return;
+    void drawSlideToCanvas(slideUrls[slideIndex]);
+    const repaintTimer = window.setInterval(() => {
+      if (slideImgRef.current) {
+        paintSlideImage(slideImgRef.current);
+      }
+    }, 500);
+    return () => window.clearInterval(repaintTimer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slideUrls, slideIndex]);
 
   const handleStopAnyShare = async () => {
     cleanupLocalPresenterMedia();
+    if (pinnedId === '__local__') setPinnedId(null);
     await webrtc.stopScreenShare();
   };
 
@@ -505,7 +652,9 @@ export const MeetRoomCallPage: React.FC = () => {
     const urls = files.map((f) => URL.createObjectURL(f));
     setSlideUrls(urls);
     setSlideIndex(0);
-    drawSlideToCanvas(urls[0]);
+
+    // Wait until the first slide image is fully painted BEFORE starting captureStream
+    await drawSlideToCanvas(urls[0]);
 
     const captureFn =
       (canvas as unknown as { captureStream?: (fps?: number) => MediaStream }).captureStream ||
@@ -515,7 +664,8 @@ export const MeetRoomCallPage: React.FC = () => {
       cleanupLocalPresenterMedia();
       return;
     }
-    const stream = captureFn.call(canvas, 5);
+    const stream = captureFn.call(canvas, 10);
+    setPinnedId('__local__');
     await webrtc.startCustomShareStream(stream);
   };
 
@@ -536,6 +686,18 @@ export const MeetRoomCallPage: React.FC = () => {
       return;
     }
 
+    // Wait briefly for first decoded video frame so captureStream doesn't start black
+    if (videoEl.readyState < 2) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          videoEl.removeEventListener('loadeddata', done);
+          resolve();
+        };
+        videoEl.addEventListener('loadeddata', done);
+        window.setTimeout(done, 1200);
+      });
+    }
+
     const captureFn =
       (videoEl as unknown as { captureStream?: () => MediaStream }).captureStream ||
       (videoEl as unknown as { mozCaptureStream?: () => MediaStream }).mozCaptureStream;
@@ -546,6 +708,7 @@ export const MeetRoomCallPage: React.FC = () => {
     }
 
     const stream = captureFn.call(videoEl);
+    setPinnedId('__local__');
     await webrtc.startCustomShareStream(stream);
   };
 
@@ -992,6 +1155,7 @@ export const MeetRoomCallPage: React.FC = () => {
                     isLocal
                     isHost={room.hostId === currentUser?.uid}
                     isPinned
+                    previewImageUrl={slideUrls[slideIndex] || null}
                     onTogglePin={() => setPinnedId(null)}
                   />
                 ) : (
@@ -1027,6 +1191,7 @@ export const MeetRoomCallPage: React.FC = () => {
                       screenSharing={webrtc.screenSharing}
                       isLocal
                       isHost={room.hostId === currentUser?.uid}
+                      previewImageUrl={slideUrls[slideIndex] || null}
                       onTogglePin={() => setPinnedId(localTileId)}
                     />
                   </div>
@@ -1065,6 +1230,7 @@ export const MeetRoomCallPage: React.FC = () => {
                   screenSharing={webrtc.screenSharing}
                   isLocal
                   isHost={room.hostId === currentUser?.uid}
+                  previewImageUrl={slideUrls[slideIndex] || null}
                   onTogglePin={() => setPinnedId(localTileId)}
                 />
               )}
@@ -1110,18 +1276,20 @@ export const MeetRoomCallPage: React.FC = () => {
             </div>
           )}
 
-          {/* Hidden presenter media elements for local Slide / Video streaming */}
+          {/* Offscreen-rendered (NOT display:none) presenter media elements so captureStream never outputs black frames */}
           <canvas
             ref={presenterCanvasRef}
             width={1280}
             height={720}
-            className="hidden"
+            aria-hidden="true"
+            className="fixed -left-[9999px] top-0 w-[1280px] h-[720px] opacity-[0.001] pointer-events-none"
           />
           <video
             ref={presenterVideoRef}
             playsInline
             controls={false}
-            className="hidden"
+            aria-hidden="true"
+            className="fixed -left-[9999px] top-0 w-[1280px] h-[720px] opacity-[0.001] pointer-events-none"
             onEnded={() => {
               if (localVideoFileUrl) {
                 void handleStopAnyShare();
@@ -1154,11 +1322,22 @@ export const MeetRoomCallPage: React.FC = () => {
             </div>
           )}
 
-          {/* Audio Share Status Bar when actively sharing */}
-          {webrtc.screenSharing && webrtc.screenShareHasAudio && (
-            <div className="mt-2 mx-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold">
-              <Volume2 className="w-3.5 h-3.5" />
-              <span>Suara video/layar ikut dibagikan ke semua peserta</span>
+          {/* Local Screen Share quick status bar */}
+          {webrtc.screenSharing && (
+            <div className="mt-2 mx-auto flex flex-wrap items-center justify-center gap-2">
+              {webrtc.screenShareHasAudio && (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold">
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>Suara video/layar ikut dibagikan</span>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleStopAnyShare()}
+                className="px-3 py-1 rounded-full bg-rose-600/90 hover:bg-rose-700 text-white text-[11px] font-bold transition cursor-pointer"
+              >
+                Hentikan Bagikan Layar
+              </button>
             </div>
           )}
 
