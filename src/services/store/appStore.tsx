@@ -269,6 +269,7 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
     );
 
     // Listen to memorizationSubmissions collection
+    const initialSubIds = new Set(INITIAL_SUBMISSIONS.map((s) => s.id));
     const unsubSubs = onSnapshot(
       collection(db, 'memorizationSubmissions'),
       (snap) => {
@@ -279,9 +280,9 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
             const map = new Map<string, MemorizationSubmission>();
             // Add all Firestore synced records
             sList.forEach((s) => map.set(s.id, s));
-            // Keep any local records not yet returned by Firestore
+            // Keep only genuine unsynced local records (never re-inject mock INITIAL_SUBMISSIONS)
             prev.forEach((p) => {
-              if (!map.has(p.id)) {
+              if (!map.has(p.id) && !initialSubIds.has(p.id)) {
                 map.set(p.id, p);
               }
             });
@@ -289,6 +290,9 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
               (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
             );
           });
+        } else {
+          // If Firestore collection exists and is genuinely empty, clear mock data
+          setSubmissions((prev) => prev.filter((p) => !initialSubIds.has(p.id)));
         }
       },
       (err) => console.warn('Firestore submissions realtime listener note:', err.message)

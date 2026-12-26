@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAppStore } from '@/services/store/appStore';
 import {
@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { formatRupiah, formatShortDate, getHijriDate } from '@/utils/formatters';
 import { subscribeMeetRooms } from '@/services/meet/meetService';
+import { calculateMemberJuzProgress } from '@/utils/quranJuz';
 import { MeetRoom } from '@/types';
 
 interface PrayerTimes {
@@ -53,6 +54,8 @@ const defaultPrayerTimes: PrayerTimes = {
 export const DashboardPage: React.FC = () => {
   const {
     currentUser,
+    allUsers,
+    submissions,
     memberSubmissions,
     progress,
     activities,
@@ -63,6 +66,47 @@ export const DashboardPage: React.FC = () => {
   } = useAppStore();
 
   const navigate = useNavigate();
+
+  // Compute live Top 3 hafalan ranking directly from real submissions
+  const topThreePreview = useMemo(() => {
+    const memberIds = new Set<string>();
+    allUsers.forEach((u) => {
+      if (u.role !== 'admin') memberIds.add(u.uid);
+    });
+    submissions.forEach((s) => {
+      const u = allUsers.find((user) => user.uid === s.memberId);
+      if (u?.role !== 'admin') memberIds.add(s.memberId);
+    });
+
+    const list: {
+      uid: string;
+      name: string;
+      ayahs: number;
+      juzCount: number;
+    }[] = [];
+
+    memberIds.forEach((uid) => {
+      const userSubs = submissions.filter((s) => s.memberId === uid);
+      const { totalVerifiedAyahs, verifiedJuzList } = calculateMemberJuzProgress(userSubs);
+      if (totalVerifiedAyahs <= 0) return;
+      const user = allUsers.find((u) => u.uid === uid);
+      const fallbackName = userSubs[0]?.memberName || 'Santri IQ';
+      list.push({
+        uid,
+        name: user?.fullName || fallbackName,
+        ayahs: totalVerifiedAyahs,
+        juzCount: verifiedJuzList.length
+      });
+    });
+
+    list.sort((a, b) => {
+      if (b.ayahs !== a.ayahs) return b.ayahs - a.ayahs;
+      if (b.juzCount !== a.juzCount) return b.juzCount - a.juzCount;
+      return a.name.localeCompare(b.name, 'id');
+    });
+
+    return list.slice(0, 3);
+  }, [allUsers, submissions]);
 
   const [prayerTimes, setPrayerTimes] = useState<PrayerTimes>(defaultPrayerTimes);
   const [liveMeetRooms, setLiveMeetRooms] = useState<MeetRoom[]>([]);
@@ -465,30 +509,63 @@ export const DashboardPage: React.FC = () => {
         {/* Papan Peringkat Hafalan — Motivasi Santri */}
         <Link
           to="/peringkat-hafalan"
-          className="mt-3.5 flex items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-50 via-yellow-50/70 to-white border border-amber-200/90 hover:border-amber-400 hover:shadow-md transition-all group"
+          className="mt-3.5 block p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-50 via-yellow-50/70 to-white border border-amber-200/90 hover:border-amber-400 hover:shadow-md transition-all group"
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-white flex items-center justify-center shadow-xs shrink-0 transition-transform group-hover:scale-105">
-              <Trophy className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h3 className="font-extrabold text-xs sm:text-sm text-amber-950 truncate">
-                  Peringkat Hafalan Terbaik (1, 2, 3 &amp; Seterusnya)
-                </h3>
-                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-amber-500 text-white shrink-0">
-                  Motivasi
-                </span>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-white flex items-center justify-center shadow-xs shrink-0 transition-transform group-hover:scale-105">
+                <Trophy className="w-5 h-5" />
               </div>
-              <p className="text-[11px] text-slate-600 truncate mt-0.5">
-                Lihat klasemen hafalan terbanyak santri IQ UNINUS untuk saling memotivasi dalam kebaikan
-              </p>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="font-extrabold text-xs sm:text-sm text-amber-950 truncate">
+                    Peringkat Hafalan Terbaik (1, 2, 3 &amp; Seterusnya)
+                  </h3>
+                  <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-amber-500 text-white shrink-0">
+                    Real-Time
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                  {topThreePreview.length > 0
+                    ? `Klasemen langsung sesuai setoran terverifikasi (${submissions.length} total setoran)`
+                    : 'Lihat klasemen hafalan terbanyak santri IQ UNINUS untuk saling memotivasi'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 text-xs font-bold text-amber-700 group-hover:translate-x-0.5 transition-transform shrink-0">
+              <span className="hidden sm:inline">Lihat</span>
+              <ChevronRight className="w-4 h-4" />
             </div>
           </div>
-          <div className="flex items-center gap-1 text-xs font-bold text-amber-700 group-hover:translate-x-0.5 transition-transform shrink-0">
-            <span className="hidden sm:inline">Lihat</span>
-            <ChevronRight className="w-4 h-4" />
-          </div>
+
+          {topThreePreview.length > 0 && (
+            <div className="mt-3 pt-2.5 border-t border-amber-200/70 grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {topThreePreview.map((item, idx) => (
+                <div
+                  key={item.uid}
+                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/90 border border-amber-200/60 text-[11px]"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-5 h-5 rounded-lg flex items-center justify-center font-black text-[10px] shrink-0 ${
+                        idx === 0
+                          ? 'bg-amber-400 text-amber-950'
+                          : idx === 1
+                          ? 'bg-slate-200 text-slate-800'
+                          : 'bg-orange-200 text-orange-950'
+                      }`}
+                    >
+                      #{idx + 1}
+                    </span>
+                    <span className="font-bold text-slate-900 truncate">{item.name}</span>
+                  </div>
+                  <span className="font-extrabold text-emerald-700 whitespace-nowrap shrink-0">
+                    {item.ayahs} Ayat ({item.juzCount} Juz)
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </Link>
 
         {/* Fitur Tambahan: Suara ke Teks untuk Merangkum Materi Belajar */}

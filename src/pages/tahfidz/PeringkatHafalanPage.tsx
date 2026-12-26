@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAppStore } from '@/services/store/appStore';
 import {
@@ -17,10 +17,12 @@ import {
   TrendingUp,
   Plus,
   X,
-  ArrowUp
+  ArrowUp,
+  BellRing,
+  Radio
 } from 'lucide-react';
-import { calculateMemberJuzProgress } from '@/utils/quranJuz';
-import { formatShortDate } from '@/utils/formatters';
+import { calculateMemberJuzProgress, getJuzForAyah } from '@/utils/quranJuz';
+import { formatDateTime, formatShortDate } from '@/utils/formatters';
 import { MemorizationSubmission, UserProfile } from '@/types';
 
 type SortMode = 'ayat' | 'juz' | 'nilai';
@@ -35,10 +37,13 @@ interface RankedMember {
   inProgressJuzCount: number;
   totalApprovedSubmissions: number;
   totalPendingSubmissions: number;
+  totalPendingAyahs: number;
   avgScore: number | null;
   scoredCount: number;
   recentApproved: MemorizationSubmission[];
+  recentPending: MemorizationSubmission[];
   allApproved: MemorizationSubmission[];
+  latestSubmission: MemorizationSubmission | null;
   latestActivityAt: string | null;
 }
 
@@ -78,17 +83,46 @@ const MemberAvatar: React.FC<{
 };
 
 export const PeringkatHafalanPage: React.FC = () => {
-  const { allUsers, submissions, currentUser } = useAppStore();
+  const { allUsers, submissions, currentUser, isFirebaseLive } = useAppStore();
 
   const [sortMode, setSortMode] = useState<SortMode>('ayat');
   const [periodMode, setPeriodMode] = useState<PeriodMode>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMember, setSelectedMember] = useState<RankedMember | null>(null);
+  const [liveToast, setLiveToast] = useState<MemorizationSubmission | null>(null);
+  const prevSubSnapshotRef = useRef<Map<string, string> | null>(null);
 
   const [{ currentYear, currentMonth }] = useState(() => {
     const now = new Date();
     return { currentYear: now.getFullYear(), currentMonth: now.getMonth() };
   });
+
+  // Detect real-time submission additions or verifications while page is open
+  useEffect(() => {
+    const nextSnapshot = new Map<string, string>();
+    submissions.forEach((s) => {
+      nextSnapshot.set(s.id, `${s.status}:${s.reviewedAt || s.submittedAt}`);
+    });
+
+    if (prevSubSnapshotRef.current !== null) {
+      const prevMap = prevSubSnapshotRef.current;
+      const changed = submissions.find((s) => {
+        const prevSig = prevMap.get(s.id);
+        const curSig = nextSnapshot.get(s.id);
+        return prevSig !== curSig;
+      });
+      if (changed) {
+        setLiveToast(changed);
+      }
+    }
+    prevSubSnapshotRef.current = nextSnapshot;
+  }, [submissions]);
+
+  useEffect(() => {
+    if (!liveToast) return;
+    const t = window.setTimeout(() => setLiveToast(null), 7000);
+    return () => window.clearTimeout(t);
+  }, [liveToast]);
 
   // Filter submissions by selected period
   const scopedSubmissions = useMemo(() => {
@@ -150,12 +184,20 @@ export const PeringkatHafalanPage: React.FC = () => {
             new Date(a.reviewedAt || a.submittedAt).getTime()
         );
 
-      const pendingCount = userSubs.filter(
-        (s) =>
-          s.status === 'menunggu' ||
-          s.status === 'sedang_diperiksa' ||
-          s.status === 'perlu_perbaikan'
-      ).length;
+      const pendingSubs = userSubs
+        .filter(
+          (s) =>
+            s.status === 'menunggu' ||
+            s.status === 'sedang_diperiksa' ||
+            s.status === 'perlu_perbaikan'
+        )
+        .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+
+      const pendingCount = pendingSubs.length;
+      const totalPendingAyahs = pendingSubs.reduce(
+        (acc, curr) => acc + Math.abs(curr.endAyah - curr.startAyah) + 1,
+        0
+      );
 
       // Average score across evaluated approved submissions
       const scoredValues: number[] = [];
@@ -173,6 +215,13 @@ export const PeringkatHafalanPage: React.FC = () => {
           ? Math.round((scoredValues.reduce((a, b) => a + b, 0) / scoredValues.length) * 10) / 10
           : null;
 
+      const sortedAllUserSubs = [...userSubs].sort(
+        (a, b) =>
+          new Date(b.reviewedAt || b.submittedAt).getTime() -
+          new Date(a.reviewedAt || a.submittedAt).getTime()
+      );
+      const latestSubmission = sortedAllUserSubs[0] || null;
+
       const latestActivityAt =
         allApproved[0]?.reviewedAt ||
         allApproved[0]?.submittedAt ||
@@ -187,10 +236,13 @@ export const PeringkatHafalanPage: React.FC = () => {
         inProgressJuzCount: inProgressJuzList.length,
         totalApprovedSubmissions,
         totalPendingSubmissions: pendingCount,
+        totalPendingAyahs,
         avgScore,
         scoredCount: scoredValues.length,
         recentApproved: allApproved.slice(0, 5),
+        recentPending: pendingSubs.slice(0, 5),
         allApproved,
+        latestSubmission,
         latestActivityAt
       });
     });
@@ -266,6 +318,17 @@ export const PeringkatHafalanPage: React.FC = () => {
   };
 
   const leaderMetricValue = rankedMembers.length > 0 ? Math.max(1, getPrimaryMetric(rankedMembers[0]).numeric) : 1;
+
+  // Real-time feed of latest submissions across all members (both verified & newly submitted)
+  const latestFeedSubmissions = useMemo(() => {
+    return [...scopedSubmissions]
+      .sort(
+        (a, b) =>
+          new Date(b.reviewedAt || b.submittedAt).getTime() -
+          new Date(a.reviewedAt || a.submittedAt).getTime()
+      )
+      .slice(0, 6);
+  }, [scopedSubmissions]);
 
   // Filtered view for search
   const isSearching = searchQuery.trim().length > 0;
@@ -388,9 +451,15 @@ export const PeringkatHafalanPage: React.FC = () => {
 
         <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-2 max-w-xl">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-amber-200 text-[11px] font-bold">
-              <Trophy className="w-3.5 h-3.5 text-amber-300" />
-              <span>Motivasi Ahlul Qur’an</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-amber-200 text-[11px] font-bold">
+                <Trophy className="w-3.5 h-3.5 text-amber-300" />
+                <span>Motivasi Ahlul Qur’an</span>
+              </div>
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/25 border border-emerald-300/30 text-emerald-100 text-[10px] font-bold">
+                <Radio className="w-3 h-3 text-emerald-300 animate-pulse" />
+                <span>{isFirebaseLive ? 'Real-Time Sync' : 'Mode Lokal'}</span>
+              </div>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight">
               Papan Peringkat Hafalan
@@ -439,6 +508,44 @@ export const PeringkatHafalanPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Live Toast Notification when a new submission arrives or is approved in real time */}
+      {liveToast && (
+        <div className="bg-emerald-900 text-white rounded-2xl p-3.5 sm:p-4 shadow-lg border border-emerald-500/40 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-400 text-amber-950 flex items-center justify-center shrink-0">
+              <BellRing className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
+                Update Hafalan Real-Time
+              </p>
+              <p className="text-xs font-semibold truncate">
+                <strong>{liveToast.memberName}</strong> menyetorkan{' '}
+                <strong>
+                  {liveToast.surahName} Ayat {liveToast.startAyah}–{liveToast.endAyah}
+                </strong>{' '}
+                (+{Math.abs(liveToast.endAyah - liveToast.startAyah) + 1} Ayat, Juz{' '}
+                {getJuzForAyah(liveToast.surahNumber, liveToast.startAyah)}) •{' '}
+                <span className="text-emerald-200">
+                  {liveToast.status === 'diterima'
+                    ? 'Disahkan'
+                    : liveToast.status === 'sedang_diperiksa'
+                    ? 'Sedang Diperiksa'
+                    : 'Menunggu Verifikasi'}
+                </span>
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLiveToast(null)}
+            className="p-1 rounded-lg text-emerald-200 hover:bg-white/10 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Personal Rank Highlight (Member view) */}
       {myRankData && (
@@ -677,9 +784,25 @@ export const PeringkatHafalanPage: React.FC = () => {
                       {metric.value} {metric.unit}
                     </div>
 
-                    <p className="text-[9px] sm:text-[10px] text-slate-500 font-semibold mt-1.5 truncate w-full">
-                      {member.verifiedJuzCount} Juz • {member.totalApprovedSubmissions}x
+                    <p className="text-[9px] sm:text-[10px] text-slate-600 font-semibold mt-1.5 truncate w-full">
+                      {member.verifiedJuzList.length > 0
+                        ? `Juz ${member.verifiedJuzList.slice(0, 3).join(', ')}${member.verifiedJuzList.length > 3 ? '…' : ''}`
+                        : `${member.verifiedJuzCount} Juz`}{' '}
+                      • {member.totalApprovedSubmissions}x
                     </p>
+
+                    {member.latestSubmission && (
+                      <p className="text-[9px] text-slate-500 truncate w-full mt-0.5">
+                        {member.latestSubmission.surahName} {member.latestSubmission.startAyah}–
+                        {member.latestSubmission.endAyah}
+                      </p>
+                    )}
+
+                    {member.totalPendingAyahs > 0 && (
+                      <span className="mt-1 inline-block text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 truncate max-w-full">
+                        +{member.totalPendingAyahs} ayat baru disetor
+                      </span>
+                    )}
                   </div>
 
                   {/* Podium Pedestal */}
@@ -694,6 +817,85 @@ export const PeringkatHafalanPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Real-time Submission Notification Feed */}
+      <div className="bg-white rounded-3xl p-5 sm:p-6 border border-emerald-100 shadow-xs space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-extrabold text-sm sm:text-base text-slate-900 flex items-center gap-2">
+              <BellRing className="w-4 h-4 text-emerald-600" />
+              <span>Pemberitahuan Setoran Hafalan Terbaru</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Update real-time sesuai surah, ayat, dan juz yang disetorkan masing-masing santri
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            Live
+          </span>
+        </div>
+
+        {latestFeedSubmissions.length === 0 ? (
+          <div className="p-6 rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-500">
+            Belum ada setoran hafalan yang tercatat pada periode ini.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {latestFeedSubmissions.map((sub) => {
+              const ayahCount = Math.abs(sub.endAyah - sub.startAyah) + 1;
+              const juzNum = getJuzForAyah(sub.surahNumber, sub.startAyah);
+              const isApproved = sub.status === 'diterima';
+              const isChecking = sub.status === 'sedang_diperiksa';
+              const isRevision = sub.status === 'perlu_perbaikan';
+
+              return (
+                <div
+                  key={sub.id}
+                  className="p-3 rounded-2xl bg-slate-50/80 border border-slate-200/80 flex items-start justify-between gap-2.5"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-extrabold text-xs text-slate-900 truncate">
+                      {sub.memberName}
+                    </p>
+                    <p className="text-[11px] text-slate-700 font-medium">
+                      Surah <strong>{sub.surahName}</strong> Ayat{' '}
+                      <strong>
+                        {sub.startAyah}–{sub.endAyah}
+                      </strong>{' '}
+                      <span className="text-emerald-700 font-bold">(+{ayahCount} Ayat)</span>
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      Juz {juzNum} • {sub.submissionType === 'murojaah' ? 'Murojaah' : 'Hafalan Baru'} •{' '}
+                      {formatDateTime(sub.reviewedAt || sub.submittedAt)}
+                    </p>
+                  </div>
+
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                      isApproved
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : isChecking
+                        ? 'bg-blue-100 text-blue-800'
+                        : isRevision
+                        ? 'bg-rose-100 text-rose-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {isApproved
+                      ? 'Disahkan'
+                      : isChecking
+                      ? 'Diperiksa'
+                      : isRevision
+                      ? 'Perbaikan'
+                      : 'Menunggu'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Full Ranking List (Rank 4+ or Search Results) */}
       <div className="bg-white rounded-3xl p-5 sm:p-6 border border-emerald-100 shadow-xs space-y-4">
@@ -994,7 +1196,8 @@ export const PeringkatHafalanPage: React.FC = () => {
                             Surah {sub.surahName} • Ayat {sub.startAyah}–{sub.endAyah}
                           </p>
                           <p className="text-[10px] text-slate-500 mt-0.5">
-                            {count} Ayat • {formatShortDate(sub.reviewedAt || sub.submittedAt)}
+                            +{count} Ayat • Juz {getJuzForAyah(sub.surahNumber, sub.startAyah)} •{' '}
+                            {formatShortDate(sub.reviewedAt || sub.submittedAt)}
                           </p>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -1013,6 +1216,46 @@ export const PeringkatHafalanPage: React.FC = () => {
                 </div>
               )}
             </div>
+
+            {/* Pending Submissions if any */}
+            {selectedMember.recentPending.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-extrabold text-amber-800 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>
+                    Setoran Baru Menunggu Verifikasi (+{selectedMember.totalPendingAyahs} Ayat)
+                  </span>
+                </h4>
+                <div className="space-y-2">
+                  {selectedMember.recentPending.map((sub) => {
+                    const count = Math.abs(sub.endAyah - sub.startAyah) + 1;
+                    return (
+                      <div
+                        key={sub.id}
+                        className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-xs text-slate-900 truncate">
+                            Surah {sub.surahName} • Ayat {sub.startAyah}–{sub.endAyah}
+                          </p>
+                          <p className="text-[10px] text-slate-600 mt-0.5">
+                            +{count} Ayat • Juz {getJuzForAyah(sub.surahNumber, sub.startAyah)} •{' '}
+                            {formatShortDate(sub.submittedAt)}
+                          </p>
+                        </div>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-200 text-amber-900 shrink-0">
+                          {sub.status === 'sedang_diperiksa'
+                            ? 'Sedang Diperiksa'
+                            : sub.status === 'perlu_perbaikan'
+                            ? 'Perlu Perbaikan'
+                            : 'Menunggu'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="flex gap-2 pt-2 border-t border-slate-100">
               {currentUser?.uid === selectedMember.user.uid ? (
