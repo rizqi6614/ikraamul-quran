@@ -72,6 +72,7 @@ export const useWebRTCRoom = ({
   const [camOn, setCamOn] = useState(initialCamOn);
   const [handRaised, setHandRaised] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
+  const [screenShareHasAudio, setScreenShareHasAudio] = useState(false);
   const [localDisplayStream, setLocalDisplayStream] = useState<MediaStream | null>(null);
   const [remotePeers, setRemotePeers] = useState<RemotePeerState[]>([]);
   const [messages, setMessages] = useState<MeetChatMessage[]>([]);
@@ -85,7 +86,14 @@ export const useWebRTCRoom = ({
   const participantsMapRef = useRef<Map<string, MeetParticipant>>(new Map());
   const makingOfferRef = useRef<Set<string>>(new Set());
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  const screenAudioTrackRef = useRef<MediaStreamTrack | null>(null);
   const camTrackBeforeShareRef = useRef<MediaStreamTrack | null>(null);
+  const micTrackBeforeShareRef = useRef<MediaStreamTrack | null>(null);
+  const audioMixerCtxRef = useRef<AudioContext | null>(null);
+  const micGainRef = useRef<GainNode | null>(null);
+  const isScreenSharingRef = useRef(false);
+  const micOnRef = useRef(initialMicOn);
+  const camOnRef = useRef(initialCamOn);
 
   const syncRemotePeersUI = useCallback(() => {
     const localId = peerIdRef.current;
@@ -197,8 +205,10 @@ export const useWebRTCRoom = ({
       pc.onconnectionstatechange = () => {
         syncRemotePeersUI();
         if (pc.connectionState === 'connected') {
-          // Adaptive bitrate cap for larger rooms so phones & Wi-Fi stay smooth
-          const shouldCap = roomMode === 'kajian_besar' || participantsMapRef.current.size > 6;
+          // Adaptive bitrate cap: crisp high bitrate for screen share (PPT/PDF/Video), lower cap for group cams
+          const shouldCap =
+            !isScreenSharingRef.current &&
+            (roomMode === 'kajian_besar' || participantsMapRef.current.size > 6);
           pc.getSenders().forEach((sender) => {
             if (sender.track?.kind === 'video') {
               try {
@@ -206,8 +216,13 @@ export const useWebRTCRoom = ({
                 if (!params.encodings || params.encodings.length === 0) {
                   params.encodings = [{}];
                 }
-                params.encodings[0].maxBitrate = shouldCap ? 220_000 : 800_000;
-                params.encodings[0].maxFramerate = shouldCap ? 15 : 24;
+                if (isScreenSharingRef.current) {
+                  params.encodings[0].maxBitrate = 1_500_000;
+                  params.encodings[0].maxFramerate = 30;
+                } else {
+                  params.encodings[0].maxBitrate = shouldCap ? 220_000 : 800_000;
+                  params.encodings[0].maxFramerate = shouldCap ? 15 : 24;
+                }
                 void sender.setParameters(params).catch(() => {});
               } catch {
                 // ignore unsupported browser parameter errors
@@ -273,6 +288,8 @@ export const useWebRTCRoom = ({
     if (!joined) return;
     setMicOn(initialMicOn);
     setCamOn(initialCamOn);
+    micOnRef.current = initialMicOn;
+    camOnRef.current = initialCamOn;
     if (localStreamRef.current) {
       localStreamRef.current.getAudioTracks().forEach((t) => {
         t.enabled = initialMicOn;
@@ -472,6 +489,16 @@ export const useWebRTCRoom = ({
         screenTrackRef.current.stop();
         screenTrackRef.current = null;
       }
+      if (screenAudioTrackRef.current) {
+        screenAudioTrackRef.current.stop();
+        screenAudioTrackRef.current = null;
+      }
+      if (audioMixerCtxRef.current && audioMixerCtxRef.current.state !== 'closed') {
+        void audioMixerCtxRef.current.close().catch(() => {});
+        audioMixerCtxRef.current = null;
+      }
+      micGainRef.current = null;
+      isScreenSharingRef.current = false;
 
       // Close all peer connections
       Array.from(pcsMap.keys()).forEach((pid) => closePeerConnection(pid));
@@ -497,6 +524,17 @@ export const useWebRTCRoom = ({
   );
 
   const toggleMic = useCallback(async () => {
+    // If audio mixer is active (sharing screen with system audio), mute/unmute ONLY the mic gain
+    // so shared video/PPT audio keeps playing seamlessly!
+    if (micGainRef.current) {
+      const next = !micOn;
+      micGainRef.current.gain.value = next ? 1 : 0;
+      micOnRef.current = next;
+      setMicOn(next);
+      await updateLocalParticipant({ micOn: next });
+      return;
+    }
+
     const stream = localStreamRef.current;
     if (!stream || stream.getAudioTracks().length === 0) {
       // Try requesting microphone now
@@ -515,15 +553,22 @@ export const useWebRTCRoom = ({
           localStreamRef.current.addTrack(newTrack);
         }
         pcsRef.current.forEach((pc, pid) => {
-          const sender = pc.getSenders().find((s) => s.track?.kind === 'audio');
-          if (sender) {
-            void sender.replaceTrack(newTrack);
+          const audioTransceiver = pc
+            .getTransceivers()
+            .find((t) => t.receiver.track.kind === 'audio');
+          if (audioTransceiver) {
+            if (audioTransceiver.direction === 'recvonly') {
+              audioTransceiver.direction = 'sendrecv';
+            }
+            void audioTransceiver.sender.replaceTrack(newTrack);
+            void initiateOffer(pid, false);
           } else if (localStreamRef.current) {
             pc.addTrack(newTrack, localStreamRef.current);
             void initiateOffer(pid, false);
           }
         });
         setLocalDisplayStream(new MediaStream(localStreamRef.current.getTracks()));
+        micOnRef.current = true;
         setMicOn(true);
         setMediaError(null);
         await updateLocalParticipant({ micOn: true });
@@ -537,57 +582,156 @@ export const useWebRTCRoom = ({
     stream.getAudioTracks().forEach((t) => {
       t.enabled = next;
     });
+    micOnRef.current = next;
     setMicOn(next);
     await updateLocalParticipant({ micOn: next });
   }, [micOn, localStreamRef, initiateOffer, updateLocalParticipant]);
 
+  const applyVideoBitrateForPeers = useCallback((forScreenShare: boolean) => {
+    const shouldCap =
+      !forScreenShare &&
+      (roomMode === 'kajian_besar' || participantsMapRef.current.size > 6);
+    pcsRef.current.forEach((pc) => {
+      pc.getSenders().forEach((sender) => {
+        if (sender.track?.kind === 'video') {
+          try {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            if (forScreenShare) {
+              params.encodings[0].maxBitrate = 1_500_000;
+              params.encodings[0].maxFramerate = 30;
+            } else {
+              params.encodings[0].maxBitrate = shouldCap ? 220_000 : 800_000;
+              params.encodings[0].maxFramerate = shouldCap ? 15 : 24;
+            }
+            void sender.setParameters(params).catch(() => {});
+          } catch {
+            // ignore unsupported browser parameter errors
+          }
+        }
+      });
+    });
+  }, [roomMode]);
+
+  const replaceOutboundTrack = useCallback(
+    (kind: 'video' | 'audio', track: MediaStreamTrack | null, forceRenegotiate = false) => {
+      pcsRef.current.forEach((pc, pid) => {
+        const transceiver = pc
+          .getTransceivers()
+          .find((t) => t.receiver.track.kind === kind || t.sender.track?.kind === kind);
+
+        if (transceiver) {
+          const prevDir = transceiver.direction;
+          if (track && (prevDir === 'recvonly' || prevDir === 'inactive')) {
+            transceiver.direction = 'sendrecv';
+          }
+          void transceiver.sender.replaceTrack(track).catch(() => {});
+          if (track && (forceRenegotiate || prevDir === 'recvonly' || prevDir === 'inactive')) {
+            void initiateOffer(pid, false);
+          }
+        } else if (track && localStreamRef.current) {
+          pc.addTrack(track, localStreamRef.current);
+          void initiateOffer(pid, false);
+        }
+      });
+    },
+    [initiateOffer, localStreamRef]
+  );
+
   const stopScreenShare = useCallback(async () => {
     const screenTrack = screenTrackRef.current;
     if (screenTrack) {
+      screenTrack.onended = null;
       screenTrack.stop();
       screenTrackRef.current = null;
     }
+
+    const screenAudioTrack = screenAudioTrackRef.current;
+    if (screenAudioTrack) {
+      screenAudioTrack.stop();
+      screenAudioTrackRef.current = null;
+    }
+
+    // Close Web Audio mixer if active
+    if (audioMixerCtxRef.current) {
+      if (audioMixerCtxRef.current.state !== 'closed') {
+        void audioMixerCtxRef.current.close().catch(() => {});
+      }
+      audioMixerCtxRef.current = null;
+    }
+    micGainRef.current = null;
+
+    // Restore original camera track if present & still live
     const camTrack = camTrackBeforeShareRef.current;
     camTrackBeforeShareRef.current = null;
+    const hasLiveCam = Boolean(camTrack && camTrack.readyState === 'live');
 
-    if (camTrack && localStreamRef.current) {
-      // Replace back on every peer connection
-      pcsRef.current.forEach((pc) => {
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender) void sender.replaceTrack(camTrack);
-      });
-      // Replace track inside localStream
+    if (hasLiveCam && camTrack && localStreamRef.current) {
+      camTrack.enabled = camOnRef.current;
       localStreamRef.current.getVideoTracks().forEach((t) => localStreamRef.current?.removeTrack(t));
       localStreamRef.current.addTrack(camTrack);
-      camTrack.enabled = camOn;
-      setLocalDisplayStream(new MediaStream(localStreamRef.current.getTracks()));
+      replaceOutboundTrack('video', camTrack, false);
     } else if (localStreamRef.current) {
       localStreamRef.current.getVideoTracks().forEach((t) => localStreamRef.current?.removeTrack(t));
-      setLocalDisplayStream(new MediaStream(localStreamRef.current.getTracks()));
+      replaceOutboundTrack('video', null, false);
+      camOnRef.current = false;
       setCamOn(false);
     }
 
+    // Restore original mic track if it was mixed
+    const origMicTrack = micTrackBeforeShareRef.current;
+    micTrackBeforeShareRef.current = null;
+    if (origMicTrack && localStreamRef.current) {
+      localStreamRef.current.getAudioTracks().forEach((t) => localStreamRef.current?.removeTrack(t));
+      if (origMicTrack.readyState === 'live') {
+        origMicTrack.enabled = micOnRef.current;
+        localStreamRef.current.addTrack(origMicTrack);
+        replaceOutboundTrack('audio', origMicTrack, false);
+      } else {
+        replaceOutboundTrack('audio', null, false);
+      }
+    }
+
+    if (localStreamRef.current) {
+      setLocalDisplayStream(new MediaStream(localStreamRef.current.getTracks()));
+    } else {
+      setLocalDisplayStream(null);
+    }
+
+    isScreenSharingRef.current = false;
     setScreenSharing(false);
-    await updateLocalParticipant({ screenSharing: false, camOn: Boolean(camTrack && camOn) });
-  }, [camOn, localStreamRef, updateLocalParticipant]);
+    setScreenShareHasAudio(false);
+    applyVideoBitrateForPeers(false);
+    await updateLocalParticipant({
+      screenSharing: false,
+      camOn: Boolean(hasLiveCam && camOnRef.current)
+    });
+  }, [localStreamRef, replaceOutboundTrack, applyVideoBitrateForPeers, updateLocalParticipant]);
 
-  const toggleScreenShare = useCallback(async () => {
-    if (screenSharing) {
-      await stopScreenShare();
-      return;
-    }
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      setMediaError('Berbagi layar tidak didukung di browser ini.');
-      return;
-    }
-    try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: false
-      });
-      const screenTrack = displayStream.getVideoTracks()[0];
+  const startCustomShareStream = useCallback(
+    async (shareStream: MediaStream, label?: string) => {
+      const screenTrack = shareStream.getVideoTracks()[0];
+      if (!screenTrack) {
+        setMediaError('Tidak ditemukan tampilan video untuk dibagikan.');
+        return false;
+      }
+
+      // Hint browser to prioritize crisp text for PPT/PDF/Word documents
+      try {
+        if ('contentHint' in screenTrack) {
+          screenTrack.contentHint = 'detail';
+        }
+      } catch {
+        // ignore if unsupported
+      }
+
+      const incomingAudioTrack = shareStream.getAudioTracks()[0] || null;
       screenTrackRef.current = screenTrack;
+      screenAudioTrackRef.current = incomingAudioTrack;
 
+      // Save current camera track before replacing
       const currentCamTrack = localStreamRef.current?.getVideoTracks()[0] || null;
       camTrackBeforeShareRef.current = currentCamTrack;
 
@@ -598,28 +742,137 @@ export const useWebRTCRoom = ({
         localStreamRef.current.addTrack(screenTrack);
       }
 
-      pcsRef.current.forEach((pc, pid) => {
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender) {
-          void sender.replaceTrack(screenTrack);
-        } else if (localStreamRef.current) {
-          pc.addTrack(screenTrack, localStreamRef.current);
-          void initiateOffer(pid, false);
+      // Mix mic + shared screen/video audio so BOTH voice and PPT/video audio are transmitted!
+      if (incomingAudioTrack) {
+        const currentMicTrack = localStreamRef.current.getAudioTracks()[0] || null;
+        micTrackBeforeShareRef.current = currentMicTrack;
+
+        if (currentMicTrack && currentMicTrack.readyState === 'live') {
+          try {
+            const AudioCtx =
+              window.AudioContext ||
+              (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            const ctx = new AudioCtx();
+            audioMixerCtxRef.current = ctx;
+            const dest = ctx.createMediaStreamDestination();
+
+            // Mic path with independent gain so presenter can mute mic while video keeps playing
+            const micSource = ctx.createMediaStreamSource(new MediaStream([currentMicTrack]));
+            const micGain = ctx.createGain();
+            micGain.gain.value = micOnRef.current ? 1 : 0;
+            micGainRef.current = micGain;
+            micSource.connect(micGain).connect(dest);
+
+            // Screen/video audio path at full clarity
+            const screenSource = ctx.createMediaStreamSource(new MediaStream([incomingAudioTrack]));
+            const screenGain = ctx.createGain();
+            screenGain.gain.value = 1;
+            screenSource.connect(screenGain).connect(dest);
+
+            const mixedAudioTrack = dest.stream.getAudioTracks()[0];
+            if (mixedAudioTrack) {
+              localStreamRef.current
+                .getAudioTracks()
+                .forEach((t) => localStreamRef.current?.removeTrack(t));
+              localStreamRef.current.addTrack(mixedAudioTrack);
+              replaceOutboundTrack('audio', mixedAudioTrack, true);
+            }
+          } catch {
+            // Fallback: send screen audio track directly
+            localStreamRef.current
+              .getAudioTracks()
+              .forEach((t) => localStreamRef.current?.removeTrack(t));
+            localStreamRef.current.addTrack(incomingAudioTrack);
+            replaceOutboundTrack('audio', incomingAudioTrack, true);
+          }
+        } else {
+          // No mic: send screen/video audio directly
+          localStreamRef.current.addTrack(incomingAudioTrack);
+          replaceOutboundTrack('audio', incomingAudioTrack, true);
         }
-      });
+        setScreenShareHasAudio(true);
+      } else {
+        setScreenShareHasAudio(false);
+      }
+
+      replaceOutboundTrack('video', screenTrack, true);
 
       screenTrack.onended = () => {
         void stopScreenShare();
       };
 
+      isScreenSharingRef.current = true;
       setLocalDisplayStream(new MediaStream(localStreamRef.current.getTracks()));
       setScreenSharing(true);
-      setMediaError(null);
+      setMediaError(label || null);
+      applyVideoBitrateForPeers(true);
       await updateLocalParticipant({ screenSharing: true, camOn: true });
-    } catch {
-      // User cancelled share dialog
+      return true;
+    },
+    [localStreamRef, replaceOutboundTrack, stopScreenShare, applyVideoBitrateForPeers, updateLocalParticipant]
+  );
+
+  const toggleScreenShare = useCallback(async () => {
+    if (screenSharing) {
+      await stopScreenShare();
+      return;
     }
-  }, [screenSharing, localStreamRef, stopScreenShare, initiateOffer, updateLocalParticipant]);
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setMediaError(
+        'Browser ini belum mendukung berbagi layar langsung (biasanya pada browser HP tertentu). Gunakan Chrome di Laptop/PC untuk share PPT/Word/PDF, atau pilih menu "Presentasi File" untuk menampilkan Gambar / Video beserta suaranya.'
+      );
+      return;
+    }
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: 1920, max: 1920 },
+          height: { ideal: 1080, max: 1080 },
+          frameRate: { ideal: 24, max: 30 }
+        },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
+      });
+      await startCustomShareStream(displayStream);
+    } catch (err) {
+      // Fallback: if browser rejected advanced audio constraints on window share, try simpler request
+      const errName = (err as { name?: string })?.name || '';
+      if (errName === 'NotAllowedError' || errName === 'AbortError') {
+        // User cancelled share picker dialog or denied permission
+        return;
+      }
+      try {
+        const fallbackStream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: true
+        });
+        await startCustomShareStream(fallbackStream);
+      } catch (err2) {
+        const err2Name = (err2 as { name?: string })?.name || '';
+        if (err2Name === 'NotAllowedError' || err2Name === 'AbortError') return;
+        try {
+          const videoOnlyStream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: false
+          });
+          await startCustomShareStream(
+            videoOnlyStream,
+            'Layar berhasil dibagikan (tanpa audio sistem). Untuk membagikan suara video/PPT, pilih "Tab Chrome" dan centang "Bagikan audio tab".'
+          );
+        } catch (err3) {
+          const err3Name = (err3 as { name?: string })?.name || '';
+          if (err3Name !== 'NotAllowedError' && err3Name !== 'AbortError') {
+            setMediaError(
+              'Gagal memulai berbagi layar. Pastikan izin layar aktif atau gunakan menu "Presentasi File".'
+            );
+          }
+        }
+      }
+    }
+  }, [screenSharing, stopScreenShare, startCustomShareStream]);
 
   const toggleCam = useCallback(async () => {
     if (screenSharing) {
@@ -649,6 +902,7 @@ export const useWebRTCRoom = ({
           }
         });
         setLocalDisplayStream(new MediaStream(localStreamRef.current.getTracks()));
+        camOnRef.current = true;
         setCamOn(true);
         setMediaError(null);
         await updateLocalParticipant({ camOn: true });
@@ -662,6 +916,7 @@ export const useWebRTCRoom = ({
     stream.getVideoTracks().forEach((t) => {
       t.enabled = next;
     });
+    camOnRef.current = next;
     setCamOn(next);
     await updateLocalParticipant({ camOn: next });
   }, [screenSharing, stopScreenShare, camOn, facingMode, localStreamRef, initiateOffer, updateLocalParticipant]);
@@ -734,6 +989,7 @@ export const useWebRTCRoom = ({
     camOn,
     handRaised,
     screenSharing,
+    screenShareHasAudio,
     facingMode,
     mediaError,
     clearMediaError: () => setMediaError(null),
@@ -741,6 +997,8 @@ export const useWebRTCRoom = ({
     toggleCam,
     switchCamera,
     toggleScreenShare,
+    startCustomShareStream,
+    stopScreenShare,
     toggleHandRaise,
     sendMessage,
     reconnectAll

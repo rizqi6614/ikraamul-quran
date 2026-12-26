@@ -30,9 +30,34 @@ import {
   ExternalLink,
   Infinity as InfinityIcon,
   Square,
-  Send as SendIcon
+  Send as SendIcon,
+  Maximize2,
+  ChevronLeft,
+  ChevronRight,
+  Volume2
 } from 'lucide-react';
 import { formatDateTime } from '@/utils/formatters';
+import { SharePresenterModal } from './SharePresenterModal';
+
+const renderTextWithLinks = (text: string): React.ReactNode => {
+  const urlRegex = /(https?:\/\/[^\s]+)/g;
+  const parts = text.split(urlRegex);
+  return parts.map((part, idx) =>
+    /^https?:\/\//.test(part) ? (
+      <a
+        key={idx}
+        href={part}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline text-emerald-300 hover:text-emerald-200 break-all font-semibold"
+      >
+        {part}
+      </a>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
+};
 
 const formatDuration = (seconds: number): string => {
   const h = Math.floor(seconds / 3600);
@@ -152,6 +177,24 @@ const VideoTile: React.FC<{
             Berbagi Layar
           </span>
         )}
+        {showVideo && (
+          <button
+            type="button"
+            onClick={() => {
+              const el = videoRef.current;
+              if (!el) return;
+              if (el.requestFullscreen) {
+                void el.requestFullscreen().catch(() => {});
+              } else if ((el as unknown as { webkitEnterFullscreen?: () => void }).webkitEnterFullscreen) {
+                (el as unknown as { webkitEnterFullscreen: () => void }).webkitEnterFullscreen();
+              }
+            }}
+            className="p-1.5 rounded-xl bg-black/50 hover:bg-black/75 text-white transition cursor-pointer backdrop-blur-xs"
+            title="Layar penuh"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        )}
         {onTogglePin && (
           <button
             type="button"
@@ -226,6 +269,12 @@ export const MeetRoomCallPage: React.FC = () => {
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [lastReadMsgCount, setLastReadMsgCount] = useState(0);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [slideUrls, setSlideUrls] = useState<string[]>([]);
+  const [slideIndex, setSlideIndex] = useState(0);
+  const [localVideoFileUrl, setLocalVideoFileUrl] = useState<string | null>(null);
+  const presenterCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const presenterVideoRef = useRef<HTMLVideoElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   // Resolve room by ID or code
@@ -397,6 +446,115 @@ export const MeetRoomCallPage: React.FC = () => {
 
   const unreadCount = sidePanel === 'chat' ? 0 : Math.max(0, webrtc.messages.length - lastReadMsgCount);
 
+  // Auto-spotlight whoever starts sharing screen so PPT/Word/PDF/Video fills the stage cleanly
+  const activeScreenSharerPeer = webrtc.remotePeers.find((p) => p.participant.screenSharing);
+  const effectivePinnedId = pinnedId ?? activeScreenSharerPeer?.peerId ?? null;
+
+  // Clean up local object URLs when leaving or stopping share
+  const cleanupLocalPresenterMedia = () => {
+    slideUrls.forEach((url) => URL.revokeObjectURL(url));
+    setSlideUrls([]);
+    setSlideIndex(0);
+    if (localVideoFileUrl) {
+      URL.revokeObjectURL(localVideoFileUrl);
+      setLocalVideoFileUrl(null);
+    }
+    if (presenterVideoRef.current) {
+      presenterVideoRef.current.pause();
+      presenterVideoRef.current.removeAttribute('src');
+      presenterVideoRef.current.load();
+    }
+  };
+
+  // Draw active slide image onto presenter canvas (1280x720 crisp aspect-fit)
+  const drawSlideToCanvas = (url: string) => {
+    const canvas = presenterCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const img = new Image();
+    img.onload = () => {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const scale = Math.min(canvas.width / img.width, canvas.height / img.height);
+      const w = img.width * scale;
+      const h = img.height * scale;
+      const x = (canvas.width - w) / 2;
+      const y = (canvas.height - h) / 2;
+      ctx.drawImage(img, x, y, w, h);
+    };
+    img.src = url;
+  };
+
+  useEffect(() => {
+    if (slideUrls.length > 0 && slideUrls[slideIndex]) {
+      drawSlideToCanvas(slideUrls[slideIndex]);
+    }
+  }, [slideUrls, slideIndex]);
+
+  const handleStopAnyShare = async () => {
+    cleanupLocalPresenterMedia();
+    await webrtc.stopScreenShare();
+  };
+
+  const handleShareImageFiles = async (files: File[]) => {
+    const canvas = presenterCanvasRef.current;
+    if (!canvas) return;
+    cleanupLocalPresenterMedia();
+    const urls = files.map((f) => URL.createObjectURL(f));
+    setSlideUrls(urls);
+    setSlideIndex(0);
+    drawSlideToCanvas(urls[0]);
+
+    const captureFn =
+      (canvas as unknown as { captureStream?: (fps?: number) => MediaStream }).captureStream ||
+      (canvas as unknown as { mozCaptureStream?: (fps?: number) => MediaStream }).mozCaptureStream;
+    if (!captureFn) {
+      alert('Browser ini belum mendukung streaming slide gambar. Gunakan Share Layar di Chrome Laptop.');
+      cleanupLocalPresenterMedia();
+      return;
+    }
+    const stream = captureFn.call(canvas, 5);
+    await webrtc.startCustomShareStream(stream);
+  };
+
+  const handleShareVideoFile = async (file: File) => {
+    const videoEl = presenterVideoRef.current;
+    if (!videoEl) return;
+    cleanupLocalPresenterMedia();
+    const url = URL.createObjectURL(file);
+    setLocalVideoFileUrl(url);
+    videoEl.src = url;
+    videoEl.muted = false;
+    videoEl.loop = false;
+
+    try {
+      await videoEl.play();
+    } catch {
+      alert('Klik putar sekali lagi jika browser memblokir pemutaran otomatis.');
+      return;
+    }
+
+    const captureFn =
+      (videoEl as unknown as { captureStream?: () => MediaStream }).captureStream ||
+      (videoEl as unknown as { mozCaptureStream?: () => MediaStream }).mozCaptureStream;
+    if (!captureFn) {
+      alert('Browser ini tidak mendukung streaming file video langsung. Putar video lalu gunakan opsi Share Layar + Audio Tab.');
+      cleanupLocalPresenterMedia();
+      return;
+    }
+
+    const stream = captureFn.call(videoEl);
+    await webrtc.startCustomShareStream(stream);
+  };
+
+  const handleSendDocumentLink = async (title: string, url: string) => {
+    await webrtc.sendMessage(`📄 ${title}\n${url}`);
+    setSidePanel('chat');
+    setLastReadMsgCount(webrtc.messages.length + 1);
+  };
+
   const handleJoinRoom = async () => {
     if (!room) return;
     if (room.pin && room.hostId !== currentUser?.uid && !isAdmin) {
@@ -413,6 +571,7 @@ export const MeetRoomCallPage: React.FC = () => {
   };
 
   const handleLeaveCall = () => {
+    cleanupLocalPresenterMedia();
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
@@ -703,8 +862,8 @@ export const MeetRoomCallPage: React.FC = () => {
   const localTileId = '__local__';
   const isKajianBesar = room.roomMode === 'kajian_besar';
   const pinnedRemote: RemotePeerState | undefined =
-    pinnedId && pinnedId !== localTileId
-      ? webrtc.remotePeers.find((p) => p.peerId === pinnedId)
+    effectivePinnedId && effectivePinnedId !== localTileId
+      ? webrtc.remotePeers.find((p) => p.peerId === effectivePinnedId)
       : undefined;
 
   // In Kajian Besar or when >9 participants join, keep the main stage focused on Host + active speakers
@@ -817,10 +976,10 @@ export const MeetRoomCallPage: React.FC = () => {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <div className="flex-1 p-3 sm:p-4 overflow-y-auto flex flex-col justify-center">
           {/* Pinned / Spotlight layout */}
-          {pinnedId && (pinnedId === localTileId || pinnedRemote) ? (
+          {effectivePinnedId && (effectivePinnedId === localTileId || pinnedRemote) ? (
             <div className="flex flex-col lg:flex-row gap-3 h-full min-h-0">
               <div className="flex-1 min-h-64 flex flex-col">
-                {pinnedId === localTileId ? (
+                {effectivePinnedId === localTileId ? (
                   <VideoTile
                     stream={webrtc.localDisplayStream}
                     name={currentUser?.fullName || 'Anda'}
@@ -856,7 +1015,7 @@ export const MeetRoomCallPage: React.FC = () => {
               </div>
 
               <div className="flex lg:flex-col gap-2 overflow-x-auto lg:overflow-y-auto lg:w-56 shrink-0">
-                {pinnedId !== localTileId && showLocalOnStage && (
+                {effectivePinnedId !== localTileId && showLocalOnStage && (
                   <div className="min-w-44 lg:min-w-0">
                     <VideoTile
                       stream={webrtc.localDisplayStream}
@@ -873,7 +1032,7 @@ export const MeetRoomCallPage: React.FC = () => {
                   </div>
                 )}
                 {stagePeers
-                  .filter((p) => p.peerId !== pinnedId)
+                  .filter((p) => p.peerId !== effectivePinnedId)
                   .map((peer) => (
                     <div key={peer.peerId} className="min-w-44 lg:min-w-0">
                       <VideoTile
@@ -948,6 +1107,58 @@ export const MeetRoomCallPage: React.FC = () => {
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Hidden presenter media elements for local Slide / Video streaming */}
+          <canvas
+            ref={presenterCanvasRef}
+            width={1280}
+            height={720}
+            className="hidden"
+          />
+          <video
+            ref={presenterVideoRef}
+            playsInline
+            controls={false}
+            className="hidden"
+            onEnded={() => {
+              if (localVideoFileUrl) {
+                void handleStopAnyShare();
+              }
+            }}
+          />
+
+          {/* Slide Navigation Bar when presenting local images */}
+          {webrtc.screenSharing && slideUrls.length > 0 && (
+            <div className="mt-3 mx-auto flex items-center gap-2 bg-slate-900 border border-slate-700 px-3 py-2 rounded-2xl shadow-lg">
+              <button
+                type="button"
+                disabled={slideIndex === 0}
+                onClick={() => setSlideIndex((i) => Math.max(0, i - 1))}
+                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="text-xs font-bold text-slate-200 px-2">
+                Slide {slideIndex + 1} / {slideUrls.length}
+              </span>
+              <button
+                type="button"
+                disabled={slideIndex >= slideUrls.length - 1}
+                onClick={() => setSlideIndex((i) => Math.min(slideUrls.length - 1, i + 1))}
+                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Audio Share Status Bar when actively sharing */}
+          {webrtc.screenSharing && webrtc.screenShareHasAudio && (
+            <div className="mt-2 mx-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold">
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>Suara video/layar ikut dibagikan ke semua peserta</span>
             </div>
           )}
 
@@ -1030,7 +1241,9 @@ export const MeetRoomCallPage: React.FC = () => {
                               {m.senderRole === 'admin' ? ' • Pembimbing' : ''}
                             </span>
                           </div>
-                          <p className="leading-relaxed break-words">{m.text}</p>
+                          <p className="leading-relaxed break-words whitespace-pre-wrap">
+                            {renderTextWithLinks(m.text)}
+                          </p>
                         </div>
                       );
                     })
@@ -1146,13 +1359,19 @@ export const MeetRoomCallPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={webrtc.toggleScreenShare}
-            className={`hidden sm:inline-flex p-3 rounded-2xl transition cursor-pointer ${
+            onClick={() => {
+              if (webrtc.screenSharing) {
+                void handleStopAnyShare();
+              } else {
+                setShowShareModal(true);
+              }
+            }}
+            className={`inline-flex p-3 rounded-2xl transition cursor-pointer ${
               webrtc.screenSharing
-                ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                ? 'bg-blue-600 hover:bg-blue-700 text-white ring-2 ring-blue-400/60'
                 : 'bg-slate-800 hover:bg-slate-700 text-white'
             }`}
-            title="Berbagi layar"
+            title={webrtc.screenSharing ? 'Hentikan berbagi layar' : 'Bagikan layar / PPT / PDF / Video'}
           >
             <MonitorUp className="w-5 h-5" />
           </button>
@@ -1233,6 +1452,17 @@ export const MeetRoomCallPage: React.FC = () => {
           </button>
         </div>
       </footer>
+      {/* Presenter Modal (Share Screen + Audio / Video / Slides / Document Link) */}
+      {showShareModal && (
+        <SharePresenterModal
+          onClose={() => setShowShareModal(false)}
+          onShareScreen={webrtc.toggleScreenShare}
+          onShareVideoFile={handleShareVideoFile}
+          onShareImageFiles={handleShareImageFiles}
+          onSendDocumentLink={handleSendDocumentLink}
+          isScreenShareSupported={Boolean(navigator.mediaDevices?.getDisplayMedia)}
+        />
+      )}
     </div>
   );
 };
