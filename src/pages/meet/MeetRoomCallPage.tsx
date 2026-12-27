@@ -7,7 +7,7 @@ import {
   subscribeMeetRoomById,
   updateMeetRoomStatus
 } from '@/services/meet/meetService';
-import { useWebRTCRoom, RemotePeerState } from '@/services/meet/useWebRTCRoom';
+import { useWebRTCRoom, RemotePeerState, CLEAN_AUDIO_CONSTRAINTS } from '@/services/meet/useWebRTCRoom';
 import {
   Mic,
   MicOff,
@@ -144,9 +144,7 @@ const VideoTile: React.FC<{
       if (el.srcObject !== stream) {
         el.srcObject = stream;
       }
-      if (!isLocal) {
-        el.muted = false;
-      }
+      el.muted = Boolean(isLocal);
       const playPromise = el.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
@@ -199,8 +197,8 @@ const VideoTile: React.FC<{
       ? 'w-full h-full flex-1 aspect-video max-h-[calc(100dvh-11.5rem)] lg:max-h-[calc(100dvh-9.5rem)] min-h-56'
       : 'w-full col-span-full aspect-video max-h-[68dvh] min-h-56'
     : isPinned
-    ? 'w-full h-full flex-1 min-h-60 max-h-[calc(100dvh-11rem)]'
-    : 'w-full min-h-44 sm:min-h-56';
+    ? 'w-full max-w-3xl mx-auto aspect-video max-h-[58dvh] min-h-48'
+    : 'w-full aspect-video max-h-60 sm:max-h-72 min-h-40 sm:min-h-48';
 
   return (
     <div
@@ -485,11 +483,7 @@ export const MeetRoomCallPage: React.FC = () => {
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          },
+          audio: CLEAN_AUDIO_CONSTRAINTS,
           video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
         });
         if (cancelled) {
@@ -503,11 +497,7 @@ export const MeetRoomCallPage: React.FC = () => {
         // Fallback: audio only
         try {
           const audioOnly = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true
-            }
+            audio: CLEAN_AUDIO_CONSTRAINTS
           });
           if (cancelled) {
             audioOnly.getTracks().forEach((t) => t.stop());
@@ -853,7 +843,7 @@ export const MeetRoomCallPage: React.FC = () => {
               <span className="font-mono text-slate-300 font-bold">{room.code}</span>
             </div>
 
-            <div className="relative flex-1 rounded-2xl overflow-hidden bg-slate-900 flex items-center justify-center min-h-52">
+            <div className="relative rounded-2xl overflow-hidden bg-slate-900 flex items-center justify-center h-52 sm:h-60">
               {preStream && preCamOn && preStream.getVideoTracks().length > 0 ? (
                 <video
                   ref={preVideoRef}
@@ -1040,10 +1030,10 @@ export const MeetRoomCallPage: React.FC = () => {
 
   // === VIEW 2: FULLSCREEN ACTIVE CALL STUDIO ===
   const getGridClass = (count: number) => {
-    if (count <= 1) return 'grid-cols-1 max-w-3xl mx-auto w-full';
-    if (count === 2) return 'grid-cols-1 md:grid-cols-2';
-    if (count <= 4) return 'grid-cols-1 sm:grid-cols-2';
-    return 'grid-cols-2 lg:grid-cols-3';
+    if (count <= 1) return 'grid-cols-1 max-w-md sm:max-w-lg mx-auto w-full';
+    if (count === 2) return 'grid-cols-1 sm:grid-cols-2 max-w-4xl mx-auto w-full';
+    if (count <= 4) return 'grid-cols-1 sm:grid-cols-2 max-w-4xl mx-auto w-full';
+    return 'grid-cols-2 lg:grid-cols-3 max-w-6xl mx-auto w-full';
   };
 
   const localTileId = '__local__';

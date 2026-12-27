@@ -24,6 +24,54 @@ const RTC_CONFIG: RTCConfiguration = {
   iceCandidatePoolSize: 10
 };
 
+export const CLEAN_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  channelCount: 1,
+  sampleRate: 48000
+};
+
+/**
+ * Applies a gentle high-pass (95 Hz) + low-pass (11 kHz) + compressor chain
+ * to strip 50/60 Hz mains hum, fan rumble, and hiss without hurting speech clarity.
+ */
+function createCleanMicChain(
+  ctx: AudioContext,
+  rawMicTrack: MediaStreamTrack,
+  destination: AudioNode
+): GainNode {
+  const source = ctx.createMediaStreamSource(new MediaStream([rawMicTrack]));
+  const highpass = ctx.createBiquadFilter();
+  highpass.type = 'highpass';
+  highpass.frequency.value = 95;
+  highpass.Q.value = 0.707;
+
+  const lowpass = ctx.createBiquadFilter();
+  lowpass.type = 'lowpass';
+  lowpass.frequency.value = 11000;
+  lowpass.Q.value = 0.707;
+
+  const compressor = ctx.createDynamicsCompressor();
+  compressor.threshold.value = -24;
+  compressor.knee.value = 18;
+  compressor.ratio.value = 3;
+  compressor.attack.value = 0.005;
+  compressor.release.value = 0.15;
+
+  const gain = ctx.createGain();
+  gain.gain.value = 1;
+
+  source
+    .connect(highpass)
+    .connect(lowpass)
+    .connect(compressor)
+    .connect(gain)
+    .connect(destination);
+
+  return gain;
+}
+
 const HEARTBEAT_MS = 12_000;
 const STALE_PEER_MS = 45_000;
 
@@ -586,11 +634,7 @@ export const useWebRTCRoom = ({
       // Try requesting microphone now
       try {
         const audioStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          }
+          audio: CLEAN_AUDIO_CONSTRAINTS
         });
         const newTrack = audioStream.getAudioTracks()[0];
         if (!localStreamRef.current) {
@@ -611,11 +655,9 @@ export const useWebRTCRoom = ({
             }
             const dest = ctx.createMediaStreamDestination();
 
-            const micSource = ctx.createMediaStreamSource(new MediaStream([newTrack]));
-            const micGain = ctx.createGain();
+            const micGain = createCleanMicChain(ctx, newTrack, dest);
             micGain.gain.value = 1;
             micGainRef.current = micGain;
-            micSource.connect(micGain).connect(dest);
 
             const screenSource = ctx.createMediaStreamSource(
               new MediaStream([screenAudioTrackRef.current])
@@ -880,12 +922,10 @@ export const useWebRTCRoom = ({
             }
             const dest = ctx.createMediaStreamDestination();
 
-            // Mic path with independent gain so presenter can mute mic while video keeps playing
-            const micSource = ctx.createMediaStreamSource(new MediaStream([currentMicTrack]));
-            const micGain = ctx.createGain();
+            // Mic path with anti-hum filter & independent gain so presenter can mute mic while video keeps playing
+            const micGain = createCleanMicChain(ctx, currentMicTrack, dest);
             micGain.gain.value = micOnRef.current ? 1 : 0;
             micGainRef.current = micGain;
-            micSource.connect(micGain).connect(dest);
 
             // Screen/video audio path at full clarity
             const screenSource = ctx.createMediaStreamSource(new MediaStream([incomingAudioTrack]));
