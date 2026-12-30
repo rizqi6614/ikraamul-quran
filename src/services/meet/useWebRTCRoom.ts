@@ -21,7 +21,9 @@ const RTC_CONFIG: RTCConfiguration = {
     { urls: 'stun:stun3.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' }
   ],
-  iceCandidatePoolSize: 10
+  iceCandidatePoolSize: 10,
+  bundlePolicy: 'max-bundle',
+  rtcpMuxPolicy: 'require'
 };
 
 export const CLEAN_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
@@ -72,8 +74,8 @@ function createCleanMicChain(
   return gain;
 }
 
-const HEARTBEAT_MS = 12_000;
-const STALE_PEER_MS = 45_000;
+const HEARTBEAT_MS = 15_000;
+const STALE_PEER_MS = 90_000;
 
 export interface RemotePeerState {
   peerId: string;
@@ -96,6 +98,7 @@ interface UseWebRTCRoomOptions {
   joined: boolean;
   initialMicOn: boolean;
   initialCamOn: boolean;
+  initialAudioOnly?: boolean;
   roomMode?: MeetRoomMode;
   hostId?: string;
   localStreamRef: React.MutableRefObject<MediaStream | null>;
@@ -107,6 +110,7 @@ export const useWebRTCRoom = ({
   joined,
   initialMicOn,
   initialCamOn,
+  initialAudioOnly = false,
   roomMode = 'interaktif',
   hostId,
   localStreamRef
@@ -117,7 +121,9 @@ export const useWebRTCRoom = ({
   }
 
   const [micOn, setMicOn] = useState(initialMicOn);
-  const [camOn, setCamOn] = useState(initialCamOn);
+  const [camOn, setCamOn] = useState(initialAudioOnly ? false : initialCamOn);
+  const [audioOnlyMode, setAudioOnlyMode] = useState(initialAudioOnly);
+  const [networkUnstable, setNetworkUnstable] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
   const [screenShareHasAudio, setScreenShareHasAudio] = useState(false);
@@ -133,6 +139,11 @@ export const useWebRTCRoom = ({
   const processedSignalsRef = useRef<Set<string>>(new Set());
   const participantsMapRef = useRef<Map<string, MeetParticipant>>(new Map());
   const makingOfferRef = useRef<Set<string>>(new Set());
+  const reconnectTimersRef = useRef<Map<string, number>>(new Map());
+  const reconnectAttemptsRef = useRef<Map<string, number>>(new Map());
+  const initiateOfferRef = useRef<(pid: string, forceRestart?: boolean) => Promise<void>>(
+    async () => {}
+  );
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   const screenAudioTrackRef = useRef<MediaStreamTrack | null>(null);
   const camTrackBeforeShareRef = useRef<MediaStreamTrack | null>(null);
@@ -141,7 +152,8 @@ export const useWebRTCRoom = ({
   const micGainRef = useRef<GainNode | null>(null);
   const isScreenSharingRef = useRef(false);
   const micOnRef = useRef(initialMicOn);
-  const camOnRef = useRef(initialCamOn);
+  const camOnRef = useRef(initialAudioOnly ? false : initialCamOn);
+  const audioOnlyModeRef = useRef(initialAudioOnly);
 
   const syncRemotePeersUI = useCallback(() => {
     const localId = peerIdRef.current;
@@ -164,7 +176,17 @@ export const useWebRTCRoom = ({
     setRemotePeers(list);
   }, []);
 
+  const clearReconnectTimer = useCallback((remotePeerId: string) => {
+    const timer = reconnectTimersRef.current.get(remotePeerId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      reconnectTimersRef.current.delete(remotePeerId);
+    }
+  }, []);
+
   const closePeerConnection = useCallback((remotePeerId: string) => {
+    clearReconnectTimer(remotePeerId);
+    reconnectAttemptsRef.current.delete(remotePeerId);
     const pc = pcsRef.current.get(remotePeerId);
     if (pc) {
       pc.ontrack = null;
@@ -176,7 +198,7 @@ export const useWebRTCRoom = ({
     remoteStreamsRef.current.delete(remotePeerId);
     pendingIceRef.current.delete(remotePeerId);
     makingOfferRef.current.delete(remotePeerId);
-  }, []);
+  }, [clearReconnectTimer]);
 
   const sendSignal = useCallback(
     async (
@@ -278,7 +300,10 @@ export const useWebRTCRoom = ({
       pc.onconnectionstatechange = () => {
         syncRemotePeersUI();
         if (pc.connectionState === 'connected') {
-          // Adaptive bitrate cap: crisp high bitrate for screen share (PPT/PDF/Video), lower cap for group cams
+          clearReconnectTimer(remotePeerId);
+          reconnectAttemptsRef.current.delete(remotePeerId);
+
+          // Adaptive bitrate cap: crisp high bitrate for screen share, lower cap for group cams
           const shouldCap =
             !isScreenSharingRef.current &&
             (roomMode === 'kajian_besar' || participantsMapRef.current.size > 6);
@@ -302,18 +327,45 @@ export const useWebRTCRoom = ({
               }
             }
           });
-        } else if (pc.connectionState === 'failed') {
-          try {
-            pc.restartIce();
-          } catch {
-            // ignore restart error
+        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          // Automatic silent self-healing reconnect (no manual click needed)
+          if (reconnectTimersRef.current.has(remotePeerId)) return;
+
+          const attempts = reconnectAttemptsRef.current.get(remotePeerId) || 0;
+          if (attempts >= 1) {
+            setNetworkUnstable(true);
+          }
+
+          if (attempts < 5) {
+            const isOfferer = peerIdRef.current < remotePeerId;
+            const baseDelay =
+              pc.connectionState === 'failed'
+                ? Math.min(8000, 1500 * Math.pow(2, attempts))
+                : isOfferer
+                ? 3500
+                : 5500;
+
+            const timer = window.setTimeout(() => {
+              reconnectTimersRef.current.delete(remotePeerId);
+              const curPc = pcsRef.current.get(remotePeerId);
+              if (!curPc || curPc.connectionState === 'connected') return;
+              reconnectAttemptsRef.current.set(remotePeerId, attempts + 1);
+              try {
+                curPc.restartIce();
+              } catch {
+                // ignore
+              }
+              void initiateOfferRef.current(remotePeerId, true);
+            }, baseDelay);
+
+            reconnectTimersRef.current.set(remotePeerId, timer);
           }
         }
       };
 
       return pc;
     },
-    [attachLocalTracks, sendSignal, syncRemotePeersUI, roomMode]
+    [attachLocalTracks, clearReconnectTimer, sendSignal, syncRemotePeersUI, roomMode]
   );
 
   const flushPendingIce = useCallback(async (remotePeerId: string, pc: RTCPeerConnection) => {
@@ -339,7 +391,17 @@ export const useWebRTCRoom = ({
         const hasAudioSender = pc.getTransceivers().some((t) => t.receiver.track.kind === 'audio');
         const hasVideoSender = pc.getTransceivers().some((t) => t.receiver.track.kind === 'video');
         if (!hasAudioSender) pc.addTransceiver('audio', { direction: 'recvonly' });
-        if (!hasVideoSender) pc.addTransceiver('video', { direction: 'recvonly' });
+        if (!hasVideoSender) {
+          pc.addTransceiver('video', {
+            direction: audioOnlyModeRef.current ? 'inactive' : 'recvonly'
+          });
+        } else if (audioOnlyModeRef.current) {
+          pc.getTransceivers().forEach((t) => {
+            if (t.receiver.track.kind === 'video' || t.sender.track?.kind === 'video') {
+              t.direction = 'inactive';
+            }
+          });
+        }
 
         const offer = await pc.createOffer(forceRestart ? { iceRestart: true } : undefined);
         await pc.setLocalDescription(offer);
@@ -356,23 +418,31 @@ export const useWebRTCRoom = ({
     [getOrCreatePeerConnection, sendSignal]
   );
 
-  // Sync initial mic/cam toggles to active tracks
+  // Keep ref pointing to latest initiateOffer for automatic reconnect timers
+  useEffect(() => {
+    initiateOfferRef.current = initiateOffer;
+  }, [initiateOffer]);
+
+  // Sync initial mic/cam/audioOnly toggles to active tracks
   useEffect(() => {
     if (!joined) return;
     setMicOn(initialMicOn);
-    setCamOn(initialCamOn);
+    const effectiveCam = initialAudioOnly ? false : initialCamOn;
+    setCamOn(effectiveCam);
+    setAudioOnlyMode(initialAudioOnly);
     micOnRef.current = initialMicOn;
-    camOnRef.current = initialCamOn;
+    camOnRef.current = effectiveCam;
+    audioOnlyModeRef.current = initialAudioOnly;
     if (localStreamRef.current) {
       localStreamRef.current.getAudioTracks().forEach((t) => {
         t.enabled = initialMicOn;
       });
       localStreamRef.current.getVideoTracks().forEach((t) => {
-        t.enabled = initialCamOn;
+        t.enabled = effectiveCam;
       });
       setLocalDisplayStream(localStreamRef.current);
     }
-  }, [joined, initialMicOn, initialCamOn, localStreamRef]);
+  }, [joined, initialMicOn, initialCamOn, initialAudioOnly, localStreamRef]);
 
   // Main Firestore room lifecycle (presence, signaling, chat)
   useEffect(() => {
@@ -404,6 +474,24 @@ export const useWebRTCRoom = ({
       void updateDoc(participantRef, { lastSeen: Date.now() }).catch(() => {});
       syncRemotePeersUI();
     }, HEARTBEAT_MS);
+
+    // Auto-heal connections when internet comes back or user returns to tab
+    const handleOnlineOrVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      void updateDoc(participantRef, { lastSeen: Date.now() }).catch(() => {});
+      pcsRef.current.forEach((pc, pid) => {
+        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          try {
+            pc.restartIce();
+          } catch {
+            // ignore
+          }
+          void initiateOfferRef.current(pid, true);
+        }
+      });
+    };
+    window.addEventListener('online', handleOnlineOrVisible);
+    document.addEventListener('visibilitychange', handleOnlineOrVisible);
 
     // Clean exit on tab close
     const handleUnload = () => {
@@ -558,6 +646,8 @@ export const useWebRTCRoom = ({
     const pcsMap = pcsRef.current;
     return () => {
       window.clearInterval(heartbeatTimer);
+      window.removeEventListener('online', handleOnlineOrVisible);
+      document.removeEventListener('visibilitychange', handleOnlineOrVisible);
       window.removeEventListener('beforeunload', handleUnload);
       window.removeEventListener('pagehide', handleUnload);
       unsubParticipants();
@@ -1150,10 +1240,55 @@ export const useWebRTCRoom = ({
   );
 
   const reconnectAll = useCallback(() => {
-    pcsRef.current.forEach((_pc, pid) => {
+    pcsRef.current.forEach((pc, pid) => {
+      try {
+        pc.restartIce();
+      } catch {
+        // ignore
+      }
       void initiateOffer(pid, true);
     });
   }, [initiateOffer]);
+
+  const toggleAudioOnlyMode = useCallback(async () => {
+    const next = !audioOnlyModeRef.current;
+    audioOnlyModeRef.current = next;
+    setAudioOnlyMode(next);
+
+    if (next) {
+      // Turn off local camera to save upload bandwidth
+      if (localStreamRef.current) {
+        localStreamRef.current.getVideoTracks().forEach((t) => {
+          t.enabled = false;
+        });
+      }
+      camOnRef.current = false;
+      setCamOn(false);
+      await updateLocalParticipant({ camOn: false });
+    }
+
+    // Ask remote peers to pause/resume video stream via transceiver direction so weak networks only download ~24 kbps audio
+    const pids = Array.from(pcsRef.current.keys());
+    await Promise.all(
+      pids.map(async (pid) => {
+        const pc = pcsRef.current.get(pid);
+        if (!pc) return;
+        pc.getTransceivers().forEach((t) => {
+          if (t.receiver.track.kind === 'video' || t.sender.track?.kind === 'video') {
+            if (next) {
+              t.direction = 'inactive';
+            } else {
+              const hasLocalVideo = Boolean(
+                localStreamRef.current && localStreamRef.current.getVideoTracks().length > 0
+              );
+              t.direction = hasLocalVideo ? 'sendrecv' : 'recvonly';
+            }
+          }
+        });
+        await initiateOffer(pid, false);
+      })
+    );
+  }, [initiateOffer, localStreamRef, updateLocalParticipant]);
 
   return {
     localPeerId: peerIdRef.current,
@@ -1162,6 +1297,8 @@ export const useWebRTCRoom = ({
     messages,
     micOn,
     camOn,
+    audioOnlyMode,
+    networkUnstable,
     handRaised,
     screenSharing,
     screenShareHasAudio,
@@ -1170,6 +1307,7 @@ export const useWebRTCRoom = ({
     clearMediaError: () => setMediaError(null),
     toggleMic,
     toggleCam,
+    toggleAudioOnlyMode,
     switchCamera,
     toggleScreenShare,
     startCustomShareStream,
