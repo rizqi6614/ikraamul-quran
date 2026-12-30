@@ -67,16 +67,11 @@ export const DashboardPage: React.FC = () => {
 
   const navigate = useNavigate();
 
-  // Compute live Top 3 hafalan ranking directly from real submissions
+  // Compute live Top 3 hafalan ranking strictly from current active members
   const topThreePreview = useMemo(() => {
-    const memberIds = new Set<string>();
-    allUsers.forEach((u) => {
-      if (u.role !== 'admin') memberIds.add(u.uid);
-    });
-    submissions.forEach((s) => {
-      const u = allUsers.find((user) => user.uid === s.memberId);
-      if (u?.role !== 'admin') memberIds.add(s.memberId);
-    });
+    const activeMembers = allUsers.filter(
+      (u) => u.role !== 'admin' && u.membershipStatus === 'approved'
+    );
 
     const list: {
       uid: string;
@@ -85,15 +80,13 @@ export const DashboardPage: React.FC = () => {
       juzCount: number;
     }[] = [];
 
-    memberIds.forEach((uid) => {
-      const userSubs = submissions.filter((s) => s.memberId === uid);
+    activeMembers.forEach((user) => {
+      const userSubs = submissions.filter((s) => s.memberId === user.uid);
       const { totalVerifiedAyahs, verifiedJuzList } = calculateMemberJuzProgress(userSubs);
       if (totalVerifiedAyahs <= 0) return;
-      const user = allUsers.find((u) => u.uid === uid);
-      const fallbackName = userSubs[0]?.memberName || 'Santri IQ';
       list.push({
-        uid,
-        name: user?.fullName || fallbackName,
+        uid: user.uid,
+        name: user.fullName,
         ayahs: totalVerifiedAyahs,
         juzCount: verifiedJuzList.length
       });

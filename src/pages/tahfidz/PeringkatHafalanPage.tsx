@@ -97,16 +97,28 @@ export const PeringkatHafalanPage: React.FC = () => {
     return { currentYear: now.getFullYear(), currentMonth: now.getMonth() };
   });
 
+  // Active non-admin approved members (excludes deleted / former members)
+  const activeMemberIds = useMemo(() => {
+    const ids = new Set<string>();
+    allUsers.forEach((u) => {
+      if (u.role !== 'admin' && u.membershipStatus === 'approved') {
+        ids.add(u.uid);
+      }
+    });
+    return ids;
+  }, [allUsers]);
+
   // Detect real-time submission additions or verifications while page is open
   useEffect(() => {
+    const activeSubs = submissions.filter((s) => activeMemberIds.has(s.memberId));
     const nextSnapshot = new Map<string, string>();
-    submissions.forEach((s) => {
+    activeSubs.forEach((s) => {
       nextSnapshot.set(s.id, `${s.status}:${s.reviewedAt || s.submittedAt}`);
     });
 
     if (prevSubSnapshotRef.current !== null) {
       const prevMap = prevSubSnapshotRef.current;
-      const changed = submissions.find((s) => {
+      const changed = activeSubs.find((s) => {
         const prevSig = prevMap.get(s.id);
         const curSig = nextSnapshot.get(s.id);
         return prevSig !== curSig;
@@ -116,7 +128,7 @@ export const PeringkatHafalanPage: React.FC = () => {
       }
     }
     prevSubSnapshotRef.current = nextSnapshot;
-  }, [submissions]);
+  }, [submissions, activeMemberIds]);
 
   useEffect(() => {
     if (!liveToast) return;
@@ -124,44 +136,24 @@ export const PeringkatHafalanPage: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [liveToast]);
 
-  // Filter submissions by selected period
+  // Filter submissions by active members and selected period
   const scopedSubmissions = useMemo(() => {
-    if (periodMode === 'all') return submissions;
+    const activeOnly = submissions.filter((s) => activeMemberIds.has(s.memberId));
+    if (periodMode === 'all') return activeOnly;
 
-    return submissions.filter((s) => {
+    return activeOnly.filter((s) => {
       const refDate = new Date(s.reviewedAt || s.submittedAt);
       return refDate.getFullYear() === currentYear && refDate.getMonth() === currentMonth;
     });
-  }, [submissions, periodMode, currentYear, currentMonth]);
+  }, [submissions, activeMemberIds, periodMode, currentYear, currentMonth]);
 
-  // Build ranked leaderboard for all members (excluding admin mentors)
+  // Build ranked leaderboard strictly from current active members (excludes deleted/former members)
   const rankedMembers = useMemo<RankedMember[]>(() => {
     const memberMap = new Map<string, UserProfile>();
 
     allUsers.forEach((u) => {
-      if (u.role !== 'admin') {
+      if (u.role !== 'admin' && u.membershipStatus === 'approved') {
         memberMap.set(u.uid, u);
-      }
-    });
-
-    // Include any member found in submissions who may not yet be in allUsers
-    scopedSubmissions.forEach((sub) => {
-      if (!memberMap.has(sub.memberId)) {
-        const existingUser = allUsers.find((u) => u.uid === sub.memberId);
-        if (existingUser?.role === 'admin') return;
-        memberMap.set(sub.memberId, {
-          uid: sub.memberId,
-          fullName: sub.memberName || 'Santri IQ UNINUS',
-          email: '',
-          phoneNumber: '',
-          nim: sub.memberNim || '-',
-          programStudi: 'Anggota IQ UNINUS',
-          angkatan: '-',
-          role: 'member',
-          membershipStatus: 'approved',
-          createdAt: sub.submittedAt,
-          updatedAt: sub.submittedAt
-        });
       }
     });
 

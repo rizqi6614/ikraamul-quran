@@ -647,6 +647,7 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
 
   const deleteMember = async (uid: string) => {
     setAllUsers((prev) => prev.filter((u) => u.uid !== uid));
+    setSubmissions((prev) => prev.filter((s) => s.memberId !== uid));
     if (db) {
       try {
         await deleteDoc(doc(db, 'users', uid));
