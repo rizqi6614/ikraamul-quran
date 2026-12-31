@@ -322,14 +322,20 @@ export const AdminMembersPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Email UNINUS</label>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Email (Gmail Khusus Akun IQ)
+                </label>
                 <input
                   type="email"
                   required
+                  placeholder="nama.iq@gmail.com"
                   value={newMember.email}
                   onChange={(e) => setNewMember({ ...newMember, email: e.target.value })}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-emerald-500"
                 />
+                <p className="text-[10px] text-amber-700 font-medium mt-1">
+                  Gunakan akun Gmail baru khusus untuk akun IQ (agar tidak menggunakan Gmail pribadi).
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-2">

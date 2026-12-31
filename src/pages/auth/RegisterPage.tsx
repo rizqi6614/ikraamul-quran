@@ -124,7 +124,7 @@ export const RegisterPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email
+                  Email (Gmail Khusus IQ)
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
@@ -133,12 +133,15 @@ export const RegisterPage: React.FC = () => {
                   <input
                     type="email"
                     required
-                    placeholder="nama@uninus.ac.id"
+                    placeholder="nama.iq@gmail.com"
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                     className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500 focus:bg-white outline-none"
                   />
                 </div>
+                <p className="text-[10px] text-amber-700 font-medium mt-1 leading-snug">
+                  Gunakan akun Gmail baru khusus untuk aplikasi IQ (disarankan tidak memakai Gmail pribadi).
+                </p>
               </div>
 
               <div>
