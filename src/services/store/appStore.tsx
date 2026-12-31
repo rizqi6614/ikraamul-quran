@@ -150,6 +150,11 @@ function saveStorage<T>(key: string, data: T): void {
   }
 }
 
+function sanitizeUser(u: UserProfile): UserProfile {
+  const { password: _removed, ...rest } = u;
+  return rest;
+}
+
 const DEFAULT_PROGRAMS: DonationProgram[] = [
   {
     id: 'prog-1',
@@ -181,10 +186,11 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
     };
   }, []);
 
-  // Primary State collections
+  // Primary State collections (strip any password field from localStorage)
   const [allUsers, setAllUsers] = useState<UserProfile[]>(() => {
     const loaded = loadStorage<UserProfile[]>(STORAGE_KEYS.USERS, []);
-    return loaded.length > 0 ? loaded : INITIAL_USERS;
+    const list = loaded.length > 0 ? loaded : INITIAL_USERS;
+    return list.map(sanitizeUser);
   });
 
   const [currentUid, setCurrentUid] = useState<string | null>(() =>
@@ -240,8 +246,8 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
     loadStorage(STORAGE_KEYS.LAST_READ, null)
   );
 
-  // Sync to localStorage
-  useEffect(() => saveStorage(STORAGE_KEYS.USERS, allUsers), [allUsers]);
+  // Sync to localStorage (never store password field)
+  useEffect(() => saveStorage(STORAGE_KEYS.USERS, allUsers.map(sanitizeUser)), [allUsers]);
   useEffect(() => saveStorage(STORAGE_KEYS.CURRENT_USER_ID, currentUid), [currentUid]);
   useEffect(() => saveStorage(STORAGE_KEYS.SUBMISSIONS, submissions), [submissions]);
   useEffect(() => saveStorage(STORAGE_KEYS.PROGRESS, progressMap), [progressMap]);
@@ -266,7 +272,7 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
       (snap) => {
         if (!snap.empty) {
           const uList: UserProfile[] = [];
-          snap.forEach((d) => uList.push(d.data() as UserProfile));
+          snap.forEach((d) => uList.push(sanitizeUser(d.data() as UserProfile)));
           setAllUsers(uList);
         }
       },
@@ -575,9 +581,10 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
         return { success: false, message: 'Email sudah terdaftar. Silakan gunakan email lain atau masuk.' };
       }
 
-      // Public registration always assigns 'member' role for security
+      // Public registration always assigns 'member' role and never stores plaintext password
+      const { password: _ignoredPassword, role: _ignoredRole, ...safeProfileData } = data;
       const newUser: UserProfile = {
-        ...data,
+        ...safeProfileData,
         email: cleanEmail,
         uid,
         role: 'member',
@@ -627,14 +634,15 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
   };
 
   const updateUserProfile = async (uid: string, updates: Partial<UserProfile>) => {
+    const { password: _ignoredPw, ...safeUpdates } = updates;
     setAllUsers((prev) =>
-      prev.map((u) => (u.uid === uid ? { ...u, ...updates, updatedAt: new Date().toISOString() } : u))
+      prev.map((u) => (u.uid === uid ? sanitizeUser({ ...u, ...safeUpdates, updatedAt: new Date().toISOString() }) : u))
     );
 
     if (db) {
       try {
         await updateDoc(doc(db, 'users', uid), {
-          ...updates,
+          ...safeUpdates,
           updatedAt: new Date().toISOString()
         });
       } catch (e) {
