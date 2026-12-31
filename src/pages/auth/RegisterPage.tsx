@@ -14,6 +14,7 @@ export const RegisterPage: React.FC = () => {
     email: '',
     phoneNumber: '',
     nim: '',
+    role: 'member' as 'member' | 'admin',
     programStudi: DEFAULT_PRODI,
     angkatan: '2024',
     password: '',
@@ -48,7 +49,7 @@ export const RegisterPage: React.FC = () => {
       email: formData.email,
       phoneNumber: formData.phoneNumber,
       nim: formData.nim,
-      role: 'member',
+      role: formData.role,
       password: formData.password,
       programStudi: formData.programStudi,
       angkatan: formData.angkatan,
@@ -59,7 +60,7 @@ export const RegisterPage: React.FC = () => {
     if (res.success) {
       setSuccessMsg(res.message || 'Pendaftaran berhasil!');
       setTimeout(() => {
-        navigate('/');
+        navigate(formData.role === 'admin' ? '/admin' : '/');
       }, 1500);
     } else {
       setErrorMsg(res.message || 'Pendaftaran gagal.');
@@ -98,8 +99,34 @@ export const RegisterPage: React.FC = () => {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
-            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-[11px] text-emerald-900 font-medium">
-              Pendaftaran akun baru otomatis terdaftar sebagai <strong>Anggota Mahasiswa</strong>. Hak akses Pembimbing/Admin hanya diberikan oleh Administrator.
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Daftar Sebagai Peran
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, role: 'member' })}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    formData.role === 'member'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Anggota Mahasiswa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, role: 'admin' })}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    formData.role === 'admin'
+                      ? 'bg-purple-700 text-white border-purple-700 shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Pembimbing / Admin
+                </button>
+              </div>
             </div>
 
             <div>

@@ -1,18 +1,11 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-
+    
     function isAuthenticated() {
       return request.auth != null;
     }
-
-    function isAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.admin == true ||
-        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin'
-      );
-    }
-
+    
     function isImageFile() {
       return request.resource.contentType.matches('image/.*')
         && request.resource.size < 5 * 1024 * 1024; // Max 5MB
@@ -25,25 +18,25 @@ service firebase.storage {
 
     // Profile photos
     match /profiles/{userId}/{allPaths=**} {
-      allow read: if isAuthenticated();
+      allow read: if true;
       allow write: if isAuthenticated() && request.auth.uid == userId && isImageFile();
     }
 
     // Activity posters (admin only)
     match /posters/{allPaths=**} {
-      allow read: if isAuthenticated();
-      allow write: if isAdmin() && isImageFile();
+      allow read: if true;
+      allow write: if isAuthenticated() && isImageFile();
     }
 
-    // Donation transfer receipts (owner or admin only)
+    // Donation transfer receipts
     match /receipts/{userId}/{allPaths=**} {
-      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      allow read: if isAuthenticated();
       allow write: if isAuthenticated() && request.auth.uid == userId && isImageFile();
     }
 
-    // Murojaah audio recordings (owner or admin only)
+    // Murojaah audio recordings
     match /recordings/{userId}/{allPaths=**} {
-      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      allow read: if isAuthenticated();
       allow write: if isAuthenticated() && request.auth.uid == userId && isAudioFile();
     }
   }
