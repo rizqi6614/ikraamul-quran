@@ -16,7 +16,8 @@ import {
   ArrowRight,
   ShieldCheck,
   TrendingUp,
-  Receipt
+  Receipt,
+  UserPlus
 } from 'lucide-react';
 import { formatRupiah, formatShortDate } from '@/utils/formatters';
 
@@ -126,7 +127,14 @@ export const AdminDashboard: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/admin/anggota?tambah=1&role=admin"
+              className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-2xl text-xs shadow-md transition flex items-center gap-2"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Daftarkan Admin / Anggota</span>
+            </Link>
             <Link
               to="/admin/setoran"
               className="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-2xl text-xs shadow-md transition flex items-center gap-2"

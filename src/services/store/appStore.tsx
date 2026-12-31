@@ -17,9 +17,11 @@ import {
   SubmissionStatus,
   DonationStatus
 } from '@/types';
-import { isFirebaseConfigured, db, auth } from '@/services/firebase/config';
+import { isFirebaseConfigured, getFirebaseConfig, db, auth } from '@/services/firebase/config';
 import { INITIAL_USERS, INITIAL_SUBMISSIONS } from '@/services/firebase/mockInitialData';
+import { initializeApp, deleteApp } from 'firebase/app';
 import {
+  getAuth,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signOut as fbSignOut,
@@ -48,6 +50,9 @@ interface AppStoreContextType {
   logout: () => Promise<void>;
   switchUser: (uid: string) => void;
   updateUserProfile: (uid: string, updates: Partial<UserProfile>) => Promise<void>;
+  createMemberByAdmin: (
+    data: Omit<UserProfile, 'uid' | 'membershipStatus' | 'createdAt' | 'updatedAt'>
+  ) => Promise<{ success: boolean; message?: string }>;
   approveMember: (uid: string) => void;
   rejectMember: (uid: string) => void;
   deleteMember: (uid: string) => Promise<void>;
@@ -570,11 +575,12 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
         return { success: false, message: 'Email sudah terdaftar. Silakan gunakan email lain atau masuk.' };
       }
 
+      // Public registration always assigns 'member' role for security
       const newUser: UserProfile = {
         ...data,
         email: cleanEmail,
         uid,
-        role: data.role || 'member',
+        role: 'member',
         membershipStatus: 'approved',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
@@ -635,6 +641,80 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
         console.warn('Firestore profile update error', e);
       }
     }
+  };
+
+  const createMemberByAdmin = async (
+    data: Omit<UserProfile, 'uid' | 'membershipStatus' | 'createdAt' | 'updatedAt'>
+  ): Promise<{ success: boolean; message?: string }> => {
+    if (!isAdmin) {
+      return { success: false, message: 'Hanya Administrator yang dapat mendaftarkan akun dari panel ini.' };
+    }
+    const cleanEmail = data.email.trim().toLowerCase();
+    if (!cleanEmail) {
+      return { success: false, message: 'Alamat email wajib diisi.' };
+    }
+    if (!data.password || data.password.length < 6) {
+      return { success: false, message: 'Kata sandi minimal 6 karakter.' };
+    }
+
+    const existing = allUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (existing) {
+      return { success: false, message: 'Email tersebut sudah terdaftar.' };
+    }
+
+    let uid = `user-${Date.now()}`;
+    if (auth) {
+      let secondaryApp: ReturnType<typeof initializeApp> | null = null;
+      try {
+        // Use a secondary Firebase App instance so the currently logged-in Admin stays signed in
+        secondaryApp = initializeApp(getFirebaseConfig(), `AdminRegister-${Date.now()}`);
+        const secondaryAuth = getAuth(secondaryApp);
+        const userCred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, data.password);
+        uid = userCred.user.uid;
+        await fbSignOut(secondaryAuth).catch(() => {});
+      } catch (authErr: any) {
+        if (authErr.code === 'auth/email-already-in-use') {
+          return { success: false, message: 'Email sudah terdaftar di Firebase Auth.' };
+        }
+        if (authErr.code === 'auth/weak-password') {
+          return { success: false, message: 'Kata sandi minimal 6 karakter.' };
+        }
+        if (authErr.code === 'auth/invalid-email') {
+          return { success: false, message: 'Format alamat email tidak valid.' };
+        }
+        return { success: false, message: authErr.message || 'Gagal membuat akun di Firebase Auth.' };
+      } finally {
+        if (secondaryApp) {
+          await deleteApp(secondaryApp).catch(() => {});
+        }
+      }
+    }
+
+    const { password: _ignoredPassword, ...safeData } = data;
+    const now = new Date().toISOString();
+    const newUser: UserProfile = {
+      ...safeData,
+      email: cleanEmail,
+      uid,
+      role: data.role || 'member',
+      membershipStatus: 'approved',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    if (db) {
+      try {
+        await setDoc(doc(db, 'users', uid), newUser);
+      } catch (dbErr) {
+        console.warn('Firestore admin create user note:', dbErr);
+      }
+    }
+
+    setAllUsers((prev) => [newUser, ...prev.filter((u) => u.uid !== uid)]);
+    return {
+      success: true,
+      message: `Akun ${newUser.role === 'admin' ? 'Admin / Pembimbing' : 'Anggota'} berhasil didaftarkan.`
+    };
   };
 
   const approveMember = (uid: string) => {
@@ -1192,6 +1272,7 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
         logout,
         switchUser,
         updateUserProfile,
+        createMemberByAdmin,
         approveMember,
         rejectMember,
         deleteMember,

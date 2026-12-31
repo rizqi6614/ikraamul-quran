@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAppStore } from '@/services/store/appStore';
 import { UserProfile, MembershipStatus, UserRole } from '@/types';
 import {
@@ -12,20 +13,33 @@ import {
   ShieldCheck,
   UserCheck,
   Clock,
-  Filter
+  Filter,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { formatShortDate } from '@/utils/formatters';
 import { PRODI_LIST, DEFAULT_PRODI } from '@/constants/prodi';
 
 export const AdminMembersPage: React.FC = () => {
-  const { allUsers, approveMember, rejectMember, updateUserProfile, deleteMember } = useAppStore();
+  const {
+    allUsers,
+    approveMember,
+    rejectMember,
+    updateUserProfile,
+    createMemberByAdmin,
+    deleteMember
+  } = useAppStore();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'approved' | 'pending' | 'rejected'>('all');
-  const [showAddModal, setShowAddModal] = useState(false);
+  const [showAddModal, setShowAddModal] = useState(() => searchParams.get('tambah') === '1');
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
+  const [creatingMember, setCreatingMember] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [showNewPassword, setShowNewPassword] = useState(false);
 
-  // Form for adding new member
+  // Form for adding new member or admin
   const [newMember, setNewMember] = useState({
     fullName: '',
     email: '',
@@ -33,8 +47,18 @@ export const AdminMembersPage: React.FC = () => {
     phoneNumber: '',
     programStudi: DEFAULT_PRODI,
     angkatan: '2024',
-    role: 'member' as UserRole
+    role: (searchParams.get('role') === 'admin' ? 'admin' : 'member') as UserRole,
+    password: ''
   });
+
+  useEffect(() => {
+    if (searchParams.get('tambah') === '1') {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('tambah');
+      nextParams.delete('role');
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const filteredUsers = allUsers.filter((user) => {
     const matchesSearch =
@@ -45,24 +69,49 @@ export const AdminMembersPage: React.FC = () => {
     return matchesSearch && matchesStatus;
   });
 
-  const handleCreateMember = (e: React.FormEvent) => {
+  const handleCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCreateError(null);
     if (!newMember.fullName || !newMember.email || !newMember.nim) {
-      alert('Harap lengkapi semua kolom wajib.');
+      setCreateError('Harap lengkapi semua kolom wajib.');
       return;
     }
-    const createdUid = `user-${Date.now()}`;
-    const newUser: UserProfile = {
-      ...newMember,
-      uid: createdUid,
-      membershipStatus: 'approved',
-      photoURL: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(newMember.fullName)}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    updateUserProfile(createdUid, newUser);
+    if (!newMember.password || newMember.password.length < 6) {
+      setCreateError('Kata sandi minimal 6 karakter agar akun bisa login.');
+      return;
+    }
+
+    setCreatingMember(true);
+    const res = await createMemberByAdmin({
+      fullName: newMember.fullName,
+      email: newMember.email,
+      nim: newMember.nim,
+      phoneNumber: newMember.phoneNumber,
+      programStudi: newMember.programStudi,
+      angkatan: newMember.angkatan,
+      role: newMember.role,
+      password: newMember.password,
+      photoURL: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(newMember.fullName)}`
+    });
+    setCreatingMember(false);
+
+    if (!res.success) {
+      setCreateError(res.message || 'Gagal mendaftarkan akun.');
+      return;
+    }
+
     setShowAddModal(false);
-    alert('Anggota baru berhasil ditambahkan.');
+    setNewMember({
+      fullName: '',
+      email: '',
+      nim: '',
+      phoneNumber: '',
+      programStudi: DEFAULT_PRODI,
+      angkatan: '2024',
+      role: 'member',
+      password: ''
+    });
+    alert(res.message || 'Akun baru berhasil didaftarkan.');
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
@@ -86,13 +135,16 @@ export const AdminMembersPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Tambah Anggota Button (Matching screenshot) */}
+        {/* Tambah Anggota / Admin Button */}
         <button
-          onClick={() => setShowAddModal(true)}
+          onClick={() => {
+            setCreateError(null);
+            setShowAddModal(true);
+          }}
           className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-2xl text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer"
         >
           <UserPlus className="w-4 h-4" />
-          <span>+ Tambah Anggota</span>
+          <span>+ Daftarkan Anggota / Admin</span>
         </button>
       </div>
 
@@ -238,11 +290,24 @@ export const AdminMembersPage: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl animate-in zoom-in-95 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center">
-              <h3 className="font-extrabold text-base text-slate-900">Tambah Anggota Baru</h3>
+              <div>
+                <h3 className="font-extrabold text-base text-slate-900">
+                  Daftarkan Anggota / Admin Baru
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Akun langsung aktif &amp; dapat login menggunakan email dan kata sandi ini
+                </p>
+              </div>
               <button onClick={() => setShowAddModal(false)} className="text-slate-400 p-1">
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {createError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                {createError}
+              </div>
+            )}
 
             <form onSubmit={handleCreateMember} className="space-y-3 text-xs">
               <div>
@@ -324,17 +389,42 @@ export const AdminMembersPage: React.FC = () => {
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none font-semibold text-emerald-800"
                   >
                     <option value="member">Anggota</option>
-                    <option value="admin">Administrator</option>
+                    <option value="admin">Admin / Pembimbing</option>
                   </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Kata Sandi Awal (Minimal 6 Karakter)
+                </label>
+                <div className="relative">
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    placeholder="Minimal 6 karakter"
+                    value={newMember.password}
+                    onChange={(e) => setNewMember({ ...newMember, password: e.target.value })}
+                    className="w-full px-3 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((v) => !v)}
+                    className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
               </div>
 
               <div className="flex gap-2 pt-2">
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold"
+                  disabled={creatingMember}
+                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl font-bold cursor-pointer"
                 >
-                  Simpan Anggota
+                  {creatingMember ? 'Mendaftarkan...' : 'Daftarkan Akun'}
                 </button>
                 <button
                   type="button"
