@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppStore } from '@/services/store/appStore';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { auth } from '@/services/firebase/config';
 import { Eye, EyeOff, Lock, Mail, ArrowRight, AlertCircle } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
@@ -13,6 +15,8 @@ export const LoginPage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [showForgotModal, setShowForgotModal] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,10 +45,24 @@ export const LoginPage: React.FC = () => {
     }
   };
 
-  const handleQuickLogin = (emailChoice: string) => {
-    setEmail(emailChoice);
-    setPassword('demo123456');
-    setErrorMsg('');
+  const handleResetPassword = async () => {
+    const targetEmail = (resetEmail || email).trim();
+    if (!targetEmail) {
+      setResetMessage('Harap masukkan alamat email terdaftar Anda.');
+      return;
+    }
+    if (!auth) {
+      setResetMessage('Layanan reset password Firebase belum aktif.');
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(auth, targetEmail);
+      alert('Tautan reset password telah dikirim ke email Anda via Firebase Authentication.');
+      setShowForgotModal(false);
+      setResetMessage(null);
+    } catch {
+      setResetMessage('Gagal mengirim tautan reset. Pastikan email benar dan terdaftar.');
+    }
   };
 
   return (
@@ -98,7 +116,11 @@ export const LoginPage: React.FC = () => {
                 </label>
                 <button
                   type="button"
-                  onClick={() => setShowForgotModal(true)}
+                  onClick={() => {
+                    setResetEmail(email);
+                    setResetMessage(null);
+                    setShowForgotModal(true);
+                  }}
                   className="text-[11px] text-emerald-700 hover:text-emerald-800 font-medium"
                 >
                   Lupa Password?
@@ -161,16 +183,21 @@ export const LoginPage: React.FC = () => {
             <input
               type="email"
               placeholder="Masukkan email terdaftar"
+              value={resetEmail}
+              onChange={(e) => {
+                setResetEmail(e.target.value);
+                setResetMessage(null);
+              }}
               className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl mb-3 outline-none focus:ring-2 focus:ring-emerald-500"
-              defaultValue={email}
             />
+            {resetMessage && (
+              <p className="text-[11px] text-rose-600 font-medium mb-3">{resetMessage}</p>
+            )}
             <div className="flex gap-2">
               <button
-                onClick={() => {
-                  alert('Tautan reset password telah dikirim ke email Anda via Firebase Authentication.');
-                  setShowForgotModal(false);
-                }}
-                className="flex-1 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition"
+                type="button"
+                onClick={handleResetPassword}
+                className="flex-1 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition cursor-pointer"
               >
                 Kirim Tautan
               </button>

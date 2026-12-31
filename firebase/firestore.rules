@@ -1,73 +1,178 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // User profile documents
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        )
+      );
+    }
+
+    function noPasswordField(data) {
+      return !('password' in data);
+    }
+
+    // Private user profiles (email, phone, NIM): only owner or admin can read/write
     match /users/{userId} {
-      allow read, write: if true;
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role == 'member'
+        && noPasswordField(request.resource.data);
+      allow update: if (
+        isAdmin() && noPasswordField(request.resource.data)
+      ) || (
+        isOwner(userId)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.membershipStatus == resource.data.membershipStatus
+        && request.resource.data.uid == resource.data.uid
+        && noPasswordField(request.resource.data)
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Public non-sensitive profiles for leaderboard & mentor list (no email/phone/NIM/password)
+    match /publicProfiles/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role == 'member'
+        && !('email' in request.resource.data)
+        && !('phoneNumber' in request.resource.data)
+        && !('password' in request.resource.data);
+      allow update: if (
+        isAdmin()
+        && !('password' in request.resource.data)
+      ) || (
+        isOwner(userId)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.membershipStatus == resource.data.membershipStatus
+        && !('email' in request.resource.data)
+        && !('phoneNumber' in request.resource.data)
+        && !('password' in request.resource.data)
+      );
+      allow delete: if isAdmin();
     }
 
     // Setor Hafalan Submissions
     match /memorizationSubmissions/{submissionId} {
-      allow read, write: if true;
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.memberId == request.auth.uid
+        && request.resource.data.status == 'menunggu';
+      allow update, delete: if isAdmin();
     }
 
     // Memorization Progress
     match /memorizationProgress/{progressId} {
-      allow read, write: if true;
+      allow read: if isOwner(progressId) || isAdmin();
+      allow write: if isOwner(progressId) || isAdmin();
     }
 
     // Quran Bookmarks & History
     match /quranBookmarks/{bookmarkId} {
-      allow read, write: if true;
+      allow read: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && request.resource.data.memberId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
     }
 
     match /quranReadingHistory/{historyId} {
-      allow read, write: if true;
+      allow read, write: if isOwner(historyId) || isAdmin();
     }
 
     // Activities & Schedules
     match /activities/{activityId} {
-      allow read, write: if true;
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
     }
 
     match /activityRegistrations/{regId} {
-      allow read, write: if true;
+      allow read: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && request.resource.data.memberId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
     }
 
     match /attendanceSessions/{sessionId} {
-      allow read, write: if true;
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
     }
 
     match /attendanceRecords/{recordId} {
-      allow read, write: if true;
+      allow read: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && (request.resource.data.memberId == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin();
     }
 
     // Donations & Funds
     match /donationPrograms/{programId} {
-      allow read, write: if true;
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
     }
 
     match /donations/{donationId} {
-      allow read, write: if true;
+      allow read: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && request.resource.data.memberId == request.auth.uid
+        && request.resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'];
+      allow update, delete: if isAdmin();
     }
 
     match /fundDisbursements/{disbId} {
-      allow read, write: if true;
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
     }
 
     // Announcements & Schedules
     match /announcements/{annId} {
-      allow read, write: if true;
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
     }
 
     match /schedules/{scheduleId} {
-      allow read, write: if true;
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
     }
 
-    // General fallback
+    // Ruang Meet IQ (WebRTC signaling, presence & chat)
+    match /meetRooms/{roomId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.hostId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (resource.data.hostId == request.auth.uid || isAdmin());
+
+      match /participants/{peerId} {
+        allow read: if isSignedIn();
+        allow create, update: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+        allow delete: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      }
+
+      match /signals/{signalId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && request.resource.data.from != null;
+        allow delete: if isSignedIn();
+      }
+
+      match /messages/{msgId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && request.resource.data.senderUid == request.auth.uid;
+        allow delete: if isAdmin();
+      }
+    }
+
+    // Deny everything else by default
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
   }
 }

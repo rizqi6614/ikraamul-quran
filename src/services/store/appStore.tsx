@@ -145,6 +145,25 @@ function saveStorage<T>(key: string, data: T): void {
   }
 }
 
+function sanitizeUser(u: UserProfile): UserProfile {
+  const { password: _removed, ...rest } = u;
+  return rest;
+}
+
+function toPublicProfile(u: UserProfile) {
+  return {
+    uid: u.uid,
+    fullName: u.fullName,
+    programStudi: u.programStudi,
+    angkatan: u.angkatan,
+    ...(u.photoURL ? { photoURL: u.photoURL } : {}),
+    role: u.role,
+    membershipStatus: u.membershipStatus,
+    createdAt: u.createdAt,
+    updatedAt: u.updatedAt
+  };
+}
+
 const DEFAULT_PROGRAMS: DonationProgram[] = [
   {
     id: 'prog-1',
@@ -176,10 +195,11 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
     };
   }, []);
 
-  // Primary State collections
+  // Primary State collections (strip any legacy plaintext passwords on load)
   const [allUsers, setAllUsers] = useState<UserProfile[]>(() => {
     const loaded = loadStorage<UserProfile[]>(STORAGE_KEYS.USERS, []);
-    return loaded.length > 0 ? loaded : INITIAL_USERS;
+    const list = loaded.length > 0 ? loaded : INITIAL_USERS;
+    return list.map(sanitizeUser);
   });
 
   const [currentUid, setCurrentUid] = useState<string | null>(() =>
@@ -235,8 +255,8 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
     loadStorage(STORAGE_KEYS.LAST_READ, null)
   );
 
-  // Sync to localStorage
-  useEffect(() => saveStorage(STORAGE_KEYS.USERS, allUsers), [allUsers]);
+  // Sync to localStorage (never persist password field)
+  useEffect(() => saveStorage(STORAGE_KEYS.USERS, allUsers.map(sanitizeUser)), [allUsers]);
   useEffect(() => saveStorage(STORAGE_KEYS.CURRENT_USER_ID, currentUid), [currentUid]);
   useEffect(() => saveStorage(STORAGE_KEYS.SUBMISSIONS, submissions), [submissions]);
   useEffect(() => saveStorage(STORAGE_KEYS.PROGRESS, progressMap), [progressMap]);
@@ -255,13 +275,51 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
   useEffect(() => {
     if (!db) return;
 
-    // Listen to users collection
+    // Listen to publicProfiles (safe non-sensitive member data for leaderboard & mentors)
+    const unsubPublicProfiles = onSnapshot(
+      collection(db, 'publicProfiles'),
+      (snap) => {
+        if (!snap.empty) {
+          const pubList: UserProfile[] = [];
+          snap.forEach((d) => {
+            const p = d.data() as Partial<UserProfile>;
+            if (!p.uid) return;
+            pubList.push({
+              uid: p.uid,
+              fullName: p.fullName || 'Santri IQ',
+              email: '',
+              phoneNumber: '',
+              nim: '',
+              programStudi: p.programStudi || 'UNINUS',
+              angkatan: p.angkatan || '-',
+              photoURL: p.photoURL,
+              role: p.role || 'member',
+              membershipStatus: p.membershipStatus || 'approved',
+              createdAt: p.createdAt || new Date().toISOString(),
+              updatedAt: p.updatedAt || new Date().toISOString()
+            });
+          });
+          setAllUsers((prev) => {
+            const prevMap = new Map(prev.map((u) => [u.uid, u]));
+            return pubList.map((pub) => {
+              const existing = prevMap.get(pub.uid);
+              return existing
+                ? sanitizeUser({ ...existing, ...pub, email: existing.email, phoneNumber: existing.phoneNumber, nim: existing.nim })
+                : pub;
+            });
+          });
+        }
+      },
+      (err) => console.warn('Firestore publicProfiles listener note:', err.message)
+    );
+
+    // Listen to full users collection (allowed by Firestore rules for admins)
     const unsubUsers = onSnapshot(
       collection(db, 'users'),
       (snap) => {
         if (!snap.empty) {
           const uList: UserProfile[] = [];
-          snap.forEach((d) => uList.push(d.data() as UserProfile));
+          snap.forEach((d) => uList.push(sanitizeUser(d.data() as UserProfile)));
           setAllUsers(uList);
         }
       },
@@ -366,6 +424,7 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
     );
 
     return () => {
+      unsubPublicProfiles();
       unsubUsers();
       unsubSubs();
       unsubActs();
@@ -381,18 +440,14 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
     if (!auth) return;
     const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
-        const found = allUsers.find(
-          (u) => u.uid === fbUser.uid || u.email.toLowerCase() === (fbUser.email || '').toLowerCase()
-        );
-        if (found) {
-          setCurrentUid(found.uid);
-        } else if (db) {
+        setCurrentUid(fbUser.uid);
+        if (db) {
           try {
             const userSnap = await getDoc(doc(db, 'users', fbUser.uid));
             if (userSnap.exists()) {
-              const uData = userSnap.data() as UserProfile;
+              const uData = sanitizeUser(userSnap.data() as UserProfile);
               setAllUsers((prev) => [uData, ...prev.filter((u) => u.uid !== fbUser.uid)]);
-              setCurrentUid(fbUser.uid);
+              void setDoc(doc(db, 'publicProfiles', fbUser.uid), toPublicProfile(uData), { merge: true }).catch(() => {});
             }
           } catch (e) {
             console.warn('Firebase user doc note:', e);
@@ -402,7 +457,7 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
     });
 
     return () => unsubAuth();
-  }, [allUsers]);
+  }, []);
 
   // Derived current user
   const currentUser = allUsers.find((u) => u.uid === currentUid) || null;
@@ -447,18 +502,27 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
   ): Promise<{ success: boolean; message?: string; role?: UserRole }> => {
     const cleanEmail = email.trim().toLowerCase();
 
-    // 1. Try Firebase Authentication
-    if (auth && password) {
+    // 1. Strict Firebase Authentication when configured
+    if (auth) {
+      if (!password) {
+        return { success: false, message: 'Harap masukkan kata sandi Anda.' };
+      }
       try {
         const userCred = await signInWithEmailAndPassword(auth, cleanEmail, password);
         const fbUid = userCred.user.uid;
 
-        // Try getting profile from Firestore
+        // Fetch private profile from Firestore
         if (db) {
           try {
             const snap = await getDoc(doc(db, 'users', fbUid));
             if (snap.exists()) {
-              const uData = snap.data() as UserProfile;
+              const uData = sanitizeUser(snap.data() as UserProfile);
+              if (uData.membershipStatus === 'rejected') {
+                await fbSignOut(auth);
+                return { success: false, message: 'Pendaftaran akun Anda ditolak. Hubungi pengurus.' };
+              }
+              // Ensure publicProfile exists for leaderboard & mentor list
+              void setDoc(doc(db, 'publicProfiles', fbUid), toPublicProfile(uData), { merge: true }).catch(() => {});
               setAllUsers((prev) => [uData, ...prev.filter((u) => u.uid !== fbUid)]);
               setCurrentUid(fbUid);
               return { success: true, role: uData.role };
@@ -471,11 +535,16 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
         // Check local users
         const localMatch = allUsers.find((u) => u.uid === fbUid || u.email.toLowerCase() === cleanEmail);
         if (localMatch) {
-          setCurrentUid(localMatch.uid);
-          return { success: true, role: localMatch.role };
+          const cleanLocal = sanitizeUser(localMatch);
+          if (cleanLocal.membershipStatus === 'rejected') {
+            await fbSignOut(auth);
+            return { success: false, message: 'Pendaftaran akun Anda ditolak. Hubungi pengurus.' };
+          }
+          setCurrentUid(cleanLocal.uid);
+          return { success: true, role: cleanLocal.role };
         }
 
-        // Fallback user profile
+        // Fallback user profile (never grants admin)
         const fallbackProfile: UserProfile = {
           uid: fbUid,
           fullName: userCred.user.displayName || email.split('@')[0],
@@ -489,35 +558,31 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
+        if (db) {
+          void setDoc(doc(db, 'users', fbUid), fallbackProfile).catch(() => {});
+          void setDoc(doc(db, 'publicProfiles', fbUid), toPublicProfile(fallbackProfile), { merge: true }).catch(() => {});
+        }
         setAllUsers((prev) => [fallbackProfile, ...prev]);
         setCurrentUid(fbUid);
         return { success: true, role: 'member' };
       } catch (authErr: any) {
-        if (authErr.code === 'auth/wrong-password' || authErr.code === 'auth/invalid-credential') {
+        if (
+          authErr.code === 'auth/wrong-password' ||
+          authErr.code === 'auth/invalid-credential' ||
+          authErr.code === 'auth/user-not-found'
+        ) {
           return { success: false, message: 'Kata sandi atau email salah. Silakan periksa kembali.' };
         }
-        console.warn('Firebase login note, checking database store:', authErr.code);
-      }
-    }
-
-    // 2. Check local users or Firestore collection directly
-    let found = allUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-    if (!found && db) {
-      try {
-        const qSnap = await getDocs(collection(db, 'users'));
-        const fireUsers: UserProfile[] = [];
-        qSnap.forEach((d) => fireUsers.push(d.data() as UserProfile));
-        if (fireUsers.length > 0) {
-          setAllUsers(fireUsers);
-          found = fireUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (authErr.code === 'auth/too-many-requests') {
+          return { success: false, message: 'Terlalu banyak percobaan login. Tunggu beberapa menit lalu coba lagi.' };
         }
-      } catch (e) {}
+        return { success: false, message: 'Gagal masuk. Periksa email, kata sandi, dan koneksi internet Anda.' };
+      }
     }
 
+    // 2. Offline-only fallback when Firebase Auth is not configured
+    const found = allUsers.find((u) => u.email.toLowerCase() === cleanEmail);
     if (found) {
-      if (password && found.password && found.password !== password) {
-        return { success: false, message: 'Kata sandi salah. Silakan coba lagi.' };
-      }
       if (found.membershipStatus === 'rejected') {
         return { success: false, message: 'Pendaftaran akun Anda ditolak. Hubungi pengurus.' };
       }
@@ -536,10 +601,13 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
   ): Promise<{ success: boolean; message?: string; role?: UserRole }> => {
     try {
       const cleanEmail = data.email.trim().toLowerCase();
+      if (!data.password || data.password.length < 6) {
+        return { success: false, message: 'Kata sandi minimal 6 karakter.' };
+      }
       let uid = `user-${Date.now()}`;
 
-      // 1. Create user in Firebase Authentication
-      if (auth && data.password) {
+      // 1. Require Firebase Authentication when configured
+      if (auth) {
         try {
           const userCred = await createUserWithEmailAndPassword(auth, cleanEmail, data.password);
           uid = userCred.user.uid;
@@ -560,7 +628,10 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
               message: 'Format alamat email tidak valid.'
             };
           }
-          console.warn('Firebase Auth note:', authErr.message);
+          return {
+            success: false,
+            message: authErr.message || 'Gagal mendaftarkan akun ke Firebase Authentication.'
+          };
         }
       }
 
@@ -570,21 +641,23 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
         return { success: false, message: 'Email sudah terdaftar. Silakan gunakan email lain atau masuk.' };
       }
 
+      // Never store plaintext password and never allow self-assigning admin from public registration
+      const { password: _ignoredPassword, role: _ignoredRole, ...safeProfileData } = data;
       const newUser: UserProfile = {
-        ...data,
+        ...safeProfileData,
         email: cleanEmail,
         uid,
-        role: data.role || 'member',
+        role: 'member',
         membershipStatus: 'approved',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
 
-      // 2. Save directly to Firestore database 'users'
+      // 2. Save sanitized profile to Firestore 'users' & 'publicProfiles'
       if (db) {
         try {
           await setDoc(doc(db, 'users', uid), newUser);
-          console.log('User profile successfully saved to Firestore:', uid);
+          await setDoc(doc(db, 'publicProfiles', uid), toPublicProfile(newUser));
         } catch (dbErr: any) {
           console.warn('Firestore user save note:', dbErr);
         }
@@ -617,20 +690,33 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
   };
 
   const switchUser = (uid: string) => {
+    // Disallow client-side user impersonation when Firebase Auth is active
+    if (auth) return;
     setCurrentUid(uid);
   };
 
   const updateUserProfile = async (uid: string, updates: Partial<UserProfile>) => {
+    const { password: _ignoredPw, ...safeUpdates } = updates;
+    const now = new Date().toISOString();
+    let updatedUser: UserProfile | null = null;
+
     setAllUsers((prev) =>
-      prev.map((u) => (u.uid === uid ? { ...u, ...updates, updatedAt: new Date().toISOString() } : u))
+      prev.map((u) => {
+        if (u.uid !== uid) return u;
+        updatedUser = sanitizeUser({ ...u, ...safeUpdates, updatedAt: now });
+        return updatedUser;
+      })
     );
 
     if (db) {
       try {
         await updateDoc(doc(db, 'users', uid), {
-          ...updates,
-          updatedAt: new Date().toISOString()
+          ...safeUpdates,
+          updatedAt: now
         });
+        if (updatedUser) {
+          await setDoc(doc(db, 'publicProfiles', uid), toPublicProfile(updatedUser), { merge: true });
+        }
       } catch (e) {
         console.warn('Firestore profile update error', e);
       }
@@ -651,6 +737,7 @@ export const AppStoreProvider: React.FC<{ children: ReactNode }> = ({ children }
     if (db) {
       try {
         await deleteDoc(doc(db, 'users', uid));
+        await deleteDoc(doc(db, 'publicProfiles', uid));
         console.log('Member deleted from Firestore:', uid);
       } catch (e) {
         console.warn('Firestore delete user error:', e);
